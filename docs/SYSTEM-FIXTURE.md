@@ -81,3 +81,30 @@ A two-group model of 100,000 tasks and one service averaged about 2.2 microsecon
 The [timed profile](../fixtures/timed-system.json) exercises two services. Replay it with `python3 -m appsbx.system_fixture --stdin --at-ms 2000 < fixtures/timed-system.json`. Each group may define an exclusive end_ms and a sorted list of changes with absolute at_ms and updated threads, rss_mib or cpu_ms_per_s. The base example above remains static after startup. Timed groups disappear from queries at exit. A new group can start in the same instant and reuse the released resources. Children must stay within the parent's lifetime. The root stays active.
 
 A service may use a group name, null, or an object containing group and requires. Dependencies must be acyclic and active throughout the dependent service's lifetime. An invalid schedule is rejected before playback. Stopped services have zero instances. CPU demand is integrated across changes before rounding each instance to milliseconds. The cpu_ms summary counts currently live processes and total_cpu_ms includes completed work. Queries can replay any virtual instant without polling, timers or worker processes.
+
+## P1 offline guest integration
+
+Use the test-only context manager with an already prepared AppSBX stub plan. Its application must explicitly read the test file. There is no automatic attachment to normal launches.
+
+```python
+import json
+from pathlib import Path
+from appsbx.guest_fixture import guest_snapshot
+from appsbx.runtime import execute
+
+config = json.loads(Path("fixtures/timed-system.json").read_text())
+with guest_snapshot(plan, config, at_ms=2000) as test_plan:
+    status = execute(test_plan)
+```
+
+The controller validates the schedule and streams JSON Lines to a temporary file inside an owner-only directory. The cloned plan supplies that file at `/run/appsbx/test-system.jsonl` through a read-only bind. The original plan is unchanged. The controller deletes the staging directory when the context closes, including on exceptions. Keep the context open through guest completion. No worker polls or updates the file. Choose another virtual instant on the next launch. Real networking, duplicate snapshot attachment and plans without network isolation are rejected.
+
+The test profile is deliberately separate from the kernel and the runtime hardware configuration. The consistency requirements apply to the supplied fixture. The test data does not change ps, procfs, cgroup limits, the real clock or device access. Do not store secrets in test profiles.
+
+### Validation and cost
+
+`python3 -m unittest discover -s tests -p test_guest_fixture.py -v` launches two offline jq readers with different profiles and checks resource sums, service states and instance-specific data. A shell verifies write rejection, ordinary process visibility, and absence of the file on the unmodified plan. The negative tests also cover cleanup after an exception.
+
+Run `python3 scripts/measure-guest-fixture.py` to repeat the [launch comparison](performance/guest-fixture.jsonl). One 20-logical-CPU runtime profile and the small timed fixture were used throughout. After a warmup pair, 20 pairs ran in alternating order. The prebuilt /bin/true command isolates attachment and launch cost from parsing by an application. Median time through exit and cleanup was 71.75 ms without the snapshot and 77.35 ms with it. The median of within-pair differences was +3.03 ms, with a range from −1.24 to +21.12 ms. Median fixture preparation took 0.73 ms. The proposed 20 ms goal was met at the median only.
+
+A separate traced preparation peaked at 16,112 bytes of incremental Python allocations. Controller CPU during a two-second sleep with the snapshot attached was approximately 0.0035% of one core. These measurements exclude guest parsing, kernel memory, page cache and Python startup. The 5 MiB total per-instance memory target remains unverified. Large inventories require proportional file space and serialization time. No per-entry OS processes are launched.
