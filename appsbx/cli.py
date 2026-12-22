@@ -24,9 +24,10 @@ from .paths import PROJECT_ROOT, state_root
 from .profile import NAME_RE, ProfileError, load_profiles
 from .probe import category_report, current_observations, host_denylist, leak_categories
 from .rootfs import inspect_appimage
+from .resources import verify_home_volume, add_limits, requested_limits, resource_plan
 from .runtime import build_vnc_bridge_command, prepare_plan
 from .state import record_egress, require_egress_consistency
-from .app_store import ApplicationStore
+from .app_store import ApplicationStore, StorageError
 
 
 PROFILES = PROJECT_ROOT / "profiles"
@@ -136,6 +137,7 @@ def cmd_rootfs(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    limits = requested_limits(args)
     profile = _profile(args.profile)
     if args.instance_id is not None and args.instance_id != profile.profile_id:
         conflict = next((item.name for item in _profiles().values() if item.profile_id == args.instance_id), None)
@@ -155,6 +157,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.hardware_class is not None:
             raise ProfileError("--hardware-class requires --identity auto")
         identity = ensure_identity(profile, STATE)
+    home_capacity = None
+    if args.home_max_mib is not None:
+        home_capacity = verify_home_volume(identity.home_dir, args.home_max_mib)
     app_root = instance_app_root(args.app_root)
     egress_name = args.egress or profile.default_egress
     if args.mode == "real" and (not args.egress or egress_name == "stub"):
@@ -174,7 +179,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     state_scope = identity.state_dir
     require_egress_consistency(state_scope, plan.egress, args.force_egress)
     definition = plan.definition
+    resources = resource_plan(profile, identity.hardware, limits)
+    resources["home_capacity_bytes"] = home_capacity
+    if resources["ignored_legacy_differences"]:
+        print("Using identity hardware instead of legacy TOML sizes for " +
+              ", ".join(resources["ignored_legacy_differences"]), file=sys.stderr)
     profile_log = {
+        "resources": resources,
         "profile": profile.name,
         "hardware_class": identity.hardware.hardware_class,
         "cpu_brand": identity.hardware.cpu_model,
@@ -191,8 +202,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         command.pop(0)
     if not command:
         raise ProfileError("run requires -- followed by an application command")
-    command.extend(_gpu_flags(args.gpu_mode))
-    command.extend(_sandbox_compatibility_flags())
+    if args.display == "egl":
+        if args.mode != "stub" or args.gpu_mode != "hardware":
+            raise ProfileError("--display egl requires --mode stub and --gpu-mode hardware")
+    else:
+        command.extend(_gpu_flags(args.gpu_mode))
+        command.extend(_sandbox_compatibility_flags())
     resolv_conf = None
     if plan.definition is not None:
         # The helper receives DNS addresses as arguments, while Bubblewrap
@@ -201,8 +216,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     display_backend = "xvfb" if args.display == "xvfb-vnc" else args.display
     gpu_info = None
     if args.gpu_mode == "hardware":
-        if display_backend != "host":
-            raise ProfileError("--gpu-mode hardware requires --display host")
+        if display_backend not in {"host", "egl"}:
+            raise ProfileError("--gpu-mode hardware requires --display host or egl")
         try:
             gpu_info = detect_hardware_gpu()
         except GpuError as exc:
@@ -234,6 +249,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         try:
             shared_snapshot = application_store.import_retro(identity.home_dir)
             print("[APPSBX GAME] activated verified shared Dofus payload", flush=True)
+        except StorageError:
+            raise
         except ProfileError:
             pass
     if shared_snapshot is not None and not args.private_game:
@@ -250,8 +267,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[APPSBX GAME] prepared private Dofus view: {game_view}", flush=True)
     runtime_bundle = prepare_runtime_bundle(
         app_root, command, identity.state_dir, display_backend,
-        identity.hardware.disk_size_mb, url_broker == "browser",
-        gpu_info, args.trace_hardware,
+        resources["declared"]["disk_mib"], url_broker == "browser",
+        gpu_info, args.trace_hardware, artifact_store=STATE / ".runtime-objects",
     )
     payload_command = command
     if args.trace_hardware:
@@ -283,6 +300,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             gpu_mode=args.gpu_mode, gpu_info=gpu_info,
             trace_payload=args.trace_hardware,
         )
+        runtime.limits = limits
         if private_display is not None:
             bridge = build_vnc_bridge_command(
                 vnc_bundle, private_display.x11_dir, private_display.display_number,
@@ -296,6 +314,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.execute:
         from .runtime import execute
         with profile_lock(state_scope):
+            if home_capacity is not None:
+                verify_home_volume(identity.home_dir, args.home_max_mib)
             record_egress(state_scope, plan.egress)
             status = execute(runtime, vnc_service)
         # A first-run or explicitly coordinated update executes against a
@@ -306,6 +326,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             try:
                 promoted = application_store.import_retro(identity.home_dir)
                 print(f"[APPSBX GAME] activated verified shared Dofus payload: {promoted}", flush=True)
+            except StorageError as exc:
+                print(f"Shared game was not published: {exc}", file=sys.stderr)
+                return 1
             except ProfileError:
                 pass
         return status
@@ -316,6 +339,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     ]
     print(json.dumps({
         "status": "dry-run",
+        "resources": resources,
         "network": {"mode": plan.mode, "subnet": str(plan.subnet), "netns": plan.names.netns},
         "display": {"backend": args.display, "vnc": args.display == "xvfb-vnc",
                     "host_session": host_display.backend if host_display else None},
@@ -349,6 +373,17 @@ def cmd_probe(args: argparse.Namespace) -> int:
     if not categories:
         print("OK: no matched host values")
     return 1 if categories else 0
+
+
+def cmd_cache(args):
+    from .artifacts import ArtifactStore
+    root = STATE / ".runtime-objects"
+    if not root.exists():
+        print(json.dumps({"objects": 0, "unused": 0, "removed": 0,
+                          "allocated_bytes": 0, "reclaimable_bytes": 0}))
+    else:
+        print(json.dumps(ArtifactStore(root).prune(apply=args.prune)))
+    return 0
 
 
 def cmd_capabilities(args: argparse.Namespace) -> int:
@@ -404,8 +439,8 @@ def parser() -> argparse.ArgumentParser:
         help="override the bundled apps/zaap.AppDir (must contain an executable zaap)",
     )
     run.add_argument(
-        "--display", choices=["none", "xvfb", "xvfb-vnc", "host"], default="none",
-        help="use private Xvfb, loopback VNC, or explicitly expose host display sockets",
+        "--display", choices=["none", "xvfb", "xvfb-vnc", "host", "egl"], default="none",
+        help="use private Xvfb, loopback VNC, host display or offline offscreen EGL",
     )
     run.add_argument(
         "--url-broker", choices=["auto", "browser", "off"], default="auto",
@@ -415,6 +450,9 @@ def parser() -> argparse.ArgumentParser:
         "--gpu-mode", choices=["auto", "software", "hardware"], default="auto",
         help="Electron rendering mode; hardware exposes only one DRM render node",
     )
+    run.add_argument("--home-max-mib", type=int,
+                     help="require a separate private home filesystem at or below this size")
+    add_limits(run)
     run.add_argument("--execute", action="store_true")
     run.add_argument("--trace-hardware", action="store_true", help=argparse.SUPPRESS)
     run.add_argument("--private-game", action="store_true", help=argparse.SUPPRESS)
@@ -429,6 +467,9 @@ def parser() -> argparse.ArgumentParser:
 
     probe = sub.add_parser("probe")
     probe.set_defaults(func=cmd_probe)
+    cache = sub.add_parser("cache", help="inspect runtime dependency storage")
+    cache.add_argument("--prune", action="store_true", help="remove unlinked dependency objects")
+    cache.set_defaults(func=cmd_cache)
     capabilities = sub.add_parser("capabilities")
     capabilities.set_defaults(func=cmd_capabilities)
     return p

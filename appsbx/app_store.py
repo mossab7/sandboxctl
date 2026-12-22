@@ -7,11 +7,15 @@ manifest enumerates every imported path.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import wraps
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import secrets
 import stat
 import tempfile
 import fcntl
@@ -40,6 +44,127 @@ MAX_LAUNCHER_BYTES = 2 * 1024 * 1024 * 1024
 OFFICIAL_DOWNLOAD_HOSTS = {
     "download.ankama.com", "launcher.cdn.ankama.com", "ankama.com", "www.ankama.com",
 }
+
+
+class StorageError(ProfileError):
+    """Backing store admission or allocation failed."""
+
+
+def _admit_copy(destination: Path, entries: dict, manifest_size: int) -> None:
+    """Budget a full copy even when reflinks might be available."""
+    with _directory(destination) as fd:
+        fs = os.fstatvfs(fd)
+    block = fs.f_frsize or fs.f_bsize
+    required = manifest_size + 4 * 1024 * 1024
+    for metadata in entries.values():
+        size = metadata.get("size") if isinstance(metadata, dict) else None
+        if type(size) is not int or size < 0:
+            raise ProfileError("invalid payload size in manifest")
+        required += ((size + block - 1) // block + 1) * block
+    if required > fs.f_bavail * block or (fs.f_files and fs.f_favail < len(entries) + 4):
+        raise StorageError("insufficient storage for a complete game copy")
+
+
+def _serialize_copies(method):
+    @wraps(method)
+    def locked(self, home):
+        with _directory(self.root, create=True) as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self._ensure_root()
+            return method(self, home)
+    return locked
+
+
+def _profile_errors(method):
+    @wraps(method)
+    def guarded(self, home):
+        try:
+            return method(self, home)
+        except ProfileError:
+            raise
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise StorageError(f"Game storage allocation failed: {exc.strerror}") from exc
+            raise ProfileError(f"Retro operation failed for {home}: {exc}") from exc
+    return guarded
+
+
+@contextmanager
+def _directory(path: Path, *, create=False):
+    """Walk each component without following links, retaining the final fd."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor or ".", flags)
+    try:
+        for part in path.parts[bool(path.anchor):]:
+            if part == "..":
+                raise ProfileError("unsafe directory traversal")
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ProfileError(f"unsafe path in {path}") from exc
+        raise
+    finally:
+        os.close(fd)
+
+
+def _regular(path: Path):
+    with _directory(path.parent) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ProfileError(f"expected regular file: {path}")
+            return os.fdopen(fd, "rb")
+        except Exception:
+            os.close(fd)
+            raise
+
+
+def _read(path: Path) -> bytes:
+    with _regular(path) as stream:
+        return stream.read()
+
+
+@contextmanager
+def _publish(path: Path, mode=0o600, *, replace=True):
+    """Publish only closed, complete files in the pinned destination directory."""
+    with _directory(path.parent, create=True) as parent:
+        temporary = ".publish-" + secrets.token_hex(12)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=parent)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                yield output
+            if replace:
+                os.replace(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            else:
+                os.link(temporary, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
+def _write_json(path: Path, data: object):
+    with _publish(path) as output:
+        output.write((json.dumps(data, sort_keys=True) + "\n").encode())
+
+
+def _finish_view(view: Path):
+    pending = view / (GAME_VIEW_MARKER + ".pending")
+    try:
+        data = json.loads(_read(pending))
+    except FileNotFoundError:
+        return
+    _write_json(view.parent / GAME_VIEW_MARKER, data)
+    pending.unlink()
 
 
 def _sha256(path: Path) -> str:
@@ -240,8 +365,13 @@ class ApplicationStore:
     def game_root(self) -> Path | None:
         """Return the active immutable payload after validating its marker."""
         try:
-            data = json.loads(self.current.read_text(encoding="utf-8"))
-            root = (self.games / str(data["snapshot"])).resolve(strict=True)
+            data = json.loads(_read(self.current))
+            name = data.get("snapshot") if isinstance(data, dict) else None
+            if not isinstance(name, str) or not name.startswith("retro-") or Path(name).name != name:
+                return None
+            root = self.games / name
+            with _regular(root / "manifest.json"):
+                pass
             if not _inside(root, self.games.resolve()) or not (root / "manifest.json").is_file():
                 return None
             if root.is_symlink() or root.stat().st_mode & 0o022:
@@ -252,37 +382,52 @@ class ApplicationStore:
 
     def _current_data(self) -> dict[str, object] | None:
         try:
-            data = json.loads(self.current.read_text(encoding="utf-8"))
+            data = json.loads(_read(self.current))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
 
-    def _write_current(self, snapshot: str, manifest: Path, repository_release: dict[str, object] | None) -> None:
+    def _write_current(self, snapshot: str, manifest_digest: str, repository_release: dict[str, object] | None) -> None:
         """Atomically record an immutable seed and safe, public install state."""
-        data: dict[str, object] = {
-            "snapshot": snapshot,
-            "manifest_sha256": _sha256(manifest),
-        }
+        data: dict[str, object] = {"snapshot": snapshot, "manifest_sha256": manifest_digest}
         if repository_release is not None:
             data["repository_release"] = repository_release
-        temporary = self.current.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, self.current)
+        _write_json(self.current, data)
+
+    @staticmethod
+    def _public_release(envelope: dict) -> dict:
+        """Apply the same field limits to fresh imports and older cached records."""
+        release = envelope["release"]
+        raw = envelope["record"]
+        record = {key: value for key, value in raw.items() if key in {
+            "_schemaVersion", "gameId", "gameName", "gameOrder", "gameUid", "location",
+            "isInstalling", "isUpdating", "isRepairing", "isDirty", "repositoryVersion", "version",
+        } and type(value) in (str, int, bool)}
+        record["name"] = release
+        record["id"] = "retro" + release
+        fragments = raw.get("installedFragments")
+        if isinstance(fragments, list):
+            record["installedFragments"] = [item for item in fragments if isinstance(item, str)]
+        info = envelope.get("information")
+        version = info.get("version") if isinstance(info, dict) else None
+        details = envelope.get("data_release")
+        multi = details.get("multiAccount") if isinstance(details, dict) else None
+        return {
+            "release": release, "record": record,
+            "information": {"_schemaVersion": 1, "version": version if isinstance(version, str) else ""},
+            "data_release": {"displayName": "Dofus Retro", "multiAccount": multi if type(multi) is bool else True},
+        }
 
     @staticmethod
     def _repository_release(source_home: Path, release: str) -> dict[str, object] | None:
-        """Read only Zaap's public Retro installation record.
-
-        This deliberately reconstructs a small allow-list instead of copying
-        the repository directory.  In particular, account settings, tokens,
-        cookies, and the launcher database are not shared with another realm.
-        """
-        if not release or len(release) > 64:
+        """Read only Zaap's public Retro installation record."""
+        if release in (".", "..") or not release or len(release) > 64:
             return None
         path = source_home / RETRO_REPOSITORY_RELATIVE / release / "release.json"
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(_read(path))
+        except ProfileError:
+            raise
         except (OSError, ValueError, TypeError):
             return None
         if not isinstance(raw, dict) or raw.get("gameUid") != "retro":
@@ -295,40 +440,33 @@ class ApplicationStore:
         if (not version or not repository_version or len(version) > 128 or len(repository_version) > 128
                 or any(char not in allowed_version for char in version + repository_version)):
             return None
-        game_id = raw.get("gameId", 101)
-        game_order = raw.get("gameOrder", 2)
+        game_id, game_order = raw.get("gameId", 101), raw.get("gameOrder", 2)
         if not isinstance(game_id, int) or not isinstance(game_order, int):
             return None
         fragments = raw.get("installedFragments", ["configuration", "main", "linux", "remastered"])
         if not isinstance(fragments, list) or not all(isinstance(item, str) for item in fragments):
             fragments = ["configuration", "main", "linux", "remastered"]
         record = {
-            "id": str(raw.get("id", "retromain")),
             "name": release,
-            "_schemaVersion": 1,
-            "gameId": game_id,
-            "gameName": "Retro",
-            "gameOrder": game_order,
-            "gameUid": "retro", "installedFragments": fragments, "isUpdating": False,
+            "_schemaVersion": 1, "gameId": game_id, "gameName": "Retro", "gameOrder": game_order,
+            "gameUid": "retro", "location": "/home/appsbx/.config/Ankama/Retro",
+            "installedFragments": fragments, "isInstalling": False, "isUpdating": False,
             "isRepairing": False, "isDirty": False,
-            # This is the sandbox-visible location, never a source realm path.
-            "location": "/home/appsbx/.config/Ankama/Retro",
-            "isInstalling": False,
-            "repositoryVersion": repository_version,
-            "version": version,
+            "repositoryVersion": repository_version, "version": version,
         }
-        information = {"_schemaVersion": 1, "version": ""}
-        data_release = {"displayName": "Dofus Retro", "multiAccount": True}
+        information, data_release = {"_schemaVersion": 1, "version": ""}, {"displayName": "Dofus Retro", "multiAccount": True}
         try:
-            info = json.loads((path.parent / "information.json").read_text(encoding="utf-8"))
-            if isinstance(info, dict) and isinstance(info.get("version"), str):
-                information = info
-            details = json.loads((path.parent / "data/release.json").read_text(encoding="utf-8"))
-            if isinstance(details, dict):
-                data_release = details
+            info = json.loads(_read(path.parent / "information.json"))
+            if isinstance(info, dict) and isinstance(info.get("version"), str): information = info
+            details = json.loads(_read(path.parent / "data/release.json"))
+            if isinstance(details, dict): data_release = details
+        except ProfileError:
+            raise
         except (OSError, ValueError, TypeError):
             pass
-        return {"release": release, "record": record, "information": information, "data_release": data_release}
+        return ApplicationStore._public_release({
+            "release": release, "record": record, "information": information, "data_release": data_release,
+        })
 
     def _seed_repository_release(self, home: Path, data: dict[str, object] | None) -> None:
         """Seed the safe per-realm installation record without overwriting it."""
@@ -337,58 +475,53 @@ class ApplicationStore:
         envelope = data.get("repository_release")
         if not isinstance(envelope, dict):
             return
-        release = envelope.get("release")
-        record = envelope.get("record")
-        if (not isinstance(release, str) or not release or len(release) > 64
+        release, record = envelope.get("release"), envelope.get("record")
+        if (not isinstance(release, str) or release in ("", ".", "..") or len(release) > 64
                 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for char in release)
                 or not isinstance(record, dict) or record.get("gameUid") != "retro"):
             return
         target_root = home / RETRO_REPOSITORY_RELATIVE / release
         target = target_root / "release.json"
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            parent = target.parent.resolve(strict=True)
-            home_root = home.resolve(strict=True)
-        except OSError as exc:
-            raise ProfileError("profile launcher repository is unavailable") from exc
-        if not _inside(parent, home_root) or target.is_symlink():
+        with _directory(target_root, create=True):
+            pass
+        if target.is_symlink():
             raise ProfileError("profile launcher repository is unsafe")
-        # The release record may already exist from an earlier runtime.  Fill
-        # only missing public metadata files; never replace launcher-owned data.
+        # Fill only missing public metadata; never replace launcher-owned data.
+        public = self._public_release(envelope)
         files = {
-            target: record,
-            target_root / "information.json": envelope.get("information") or {"_schemaVersion": 1, "version": ""},
-            target_root / "data/release.json": envelope.get("data_release") or {"displayName": "Dofus Retro", "multiAccount": True},
+            target: public["record"],
+            target_root / "information.json": public["information"],
+            target_root / "data/release.json": public["data_release"],
         }
         for output, contents in files.items():
             if output.exists() and output == target:
-                try:
-                    existing = json.loads(output.read_text(encoding="utf-8"))
-                except (OSError, ValueError, TypeError):
-                    existing = None
+                try: existing = json.loads(_read(output))
+                except (OSError, ValueError, TypeError): existing = None
                 if (not isinstance(existing, dict) or existing.get("gameUid") != "retro" or existing.get("installedFragments")
                         or existing.get("isUpdating") or existing.get("isRepairing") or existing.get("isDirty")):
                     continue
-            elif output.exists():
-                continue
-            if not isinstance(contents, dict) or output.is_symlink():
-                continue
-            output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            temporary = output.with_suffix(output.suffix + ".tmp")
-            temporary.write_text(json.dumps(contents, sort_keys=True) + "\n", encoding="utf-8")
-            os.chmod(temporary, 0o600)
-            os.replace(temporary, output)
+            elif output.exists(): continue
+            if not isinstance(contents, dict) or output.is_symlink(): continue
+            _write_json(output, contents)
         assets_root = envelope.get("assets")
-        if isinstance(assets_root, str):
-            source_root = self.games / assets_root
+        expected = "retro-assets-" + str(data.get("snapshot")).removeprefix("retro-")
+        if assets_root == expected and Path(expected).name == expected:
             for relative in RETRO_PUBLIC_ASSETS:
-                source = source_root / relative
-                output = target_root / relative
-                if output.exists() or not source.is_file():
-                    continue
-                output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                shutil.copy2(source, output)
-                os.chmod(output, 0o600)
+                self._copy_asset(self.games / assets_root / relative, target_root / relative, 0o600)
+
+    @staticmethod
+    def _copy_asset(source: Path, target: Path, mode: int):
+        try:
+            stream = _regular(source)
+        except FileNotFoundError:
+            return
+        with stream:
+            try:
+                with _publish(target, mode, replace=False) as output:
+                    shutil.copyfileobj(stream, output)
+            except FileExistsError:
+                with _regular(target):
+                    pass
 
     @staticmethod
     def _release_descriptor(snapshot: Path) -> dict[str, str] | None:
@@ -400,10 +533,10 @@ class ApplicationStore:
         ``main`` selector is enough to construct the same per-realm marker.
         """
         try:
-            release = (snapshot / "main").read_text(encoding="ascii").strip()
+            release = _read(snapshot / "main").decode("ascii").strip()
         except OSError:
             return None
-        if not release or len(release) > 64 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for char in release):
+        if release in (".", "..") or not release or len(release) > 64 or any(char not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for char in release):
             return None
         return {"gameUid": "retro", "release": release}
 
@@ -420,16 +553,17 @@ class ApplicationStore:
         # a dependency solely for an optional storage optimisation.
         ficlone = 0x40049409
         try:
-            with source.open("rb") as input_file, destination.open("xb") as output_file:
+            with _regular(source) as input_file, destination.open("xb") as output_file:
+                mode = 0o600 | (os.fstat(input_file.fileno()).st_mode & 0o100)
                 try:
                     fcntl.ioctl(output_file.fileno(), ficlone, input_file.fileno())
-                    shutil.copystat(source, destination, follow_symlinks=False)
+                    os.fchmod(output_file.fileno(), mode)
                     return True
                 except OSError:
                     output_file.seek(0)
                     input_file.seek(0)
                     shutil.copyfileobj(input_file, output_file, length=1024 * 1024)
-            shutil.copystat(source, destination, follow_symlinks=False)
+                    os.fchmod(output_file.fileno(), mode)
             return False
         except Exception:
             destination.unlink(missing_ok=True)
@@ -437,8 +571,14 @@ class ApplicationStore:
 
     @staticmethod
     def _private_game_is_usable(root: Path) -> bool:
-        return (root / "manifest.json").is_file() and (root / "dofus1electron").is_file()
+        try:
+            with _regular(root / "manifest.json"), _regular(root / "dofus1electron"):
+                return True
+        except FileNotFoundError:
+            return False
 
+    @_profile_errors
+    @_serialize_copies
     def materialize_retro(self, home: Path) -> Path:
         """Create a writable, profile-private Retro view of the shared seed.
 
@@ -452,20 +592,25 @@ class ApplicationStore:
         if snapshot is None:
             raise ProfileError("no verified shared Dofus payload is available")
         current_data = self._current_data()
+        if not current_data or current_data.get("snapshot") != snapshot.name:
+            raise ProfileError("shared game changed during setup; retry launch")
         try:
-            home_root = home.resolve(strict=True)
+            home_root = home
+            with _directory(home):
+                pass
         except OSError as exc:
             raise ProfileError("profile home is unavailable") from exc
         if home_root.is_symlink() or home_root.stat().st_mode & 0o022:
             raise ProfileError("profile home is unsafe")
         destination = home_root / GAME_RELATIVE
         parent = destination.parent
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(parent, 0o700)
-        if destination.exists():
+        with _directory(parent, create=True) as fd:
+            os.fchmod(fd, 0o700)
+        if destination.exists() or destination.is_symlink():
             if destination.is_symlink() or not destination.is_dir():
                 raise ProfileError("profile game directory is unsafe")
             if self._private_game_is_usable(destination):
+                _finish_view(destination)
                 self._seed_repository_release(home_root, current_data)
                 return destination
             # Runtime setup can leave an empty Retro directory before a shared
@@ -475,11 +620,13 @@ class ApplicationStore:
                 raise ProfileError("profile game directory is incomplete; repair it before launching")
             destination.rmdir()
         try:
-            manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+            manifest_bytes = _read(snapshot / "manifest.json")
+            manifest = json.loads(manifest_bytes)
         except (OSError, ValueError) as exc:
             raise ProfileError("verified shared Dofus manifest is invalid") from exc
         if not isinstance(manifest, dict):
             raise ProfileError("verified shared Dofus manifest is invalid")
+        _admit_copy(parent, manifest, len(manifest_bytes))
         temporary = Path(tempfile.mkdtemp(prefix=".retro-view-", dir=parent))
         reflinked = 0
         copied = 0
@@ -489,37 +636,34 @@ class ApplicationStore:
                 if (not isinstance(raw, str) or relative.is_absolute() or ".." in relative.parts
                         or not isinstance(metadata, dict) or not isinstance(metadata.get("size"), int)):
                     raise ProfileError("verified shared Dofus manifest is unsafe")
-                source = (snapshot / relative).resolve(strict=True)
-                if not _inside(source, snapshot) or source.is_symlink() or not source.is_file():
-                    raise ProfileError("verified shared Dofus payload is invalid")
+                source = snapshot / relative
                 target = temporary / relative
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if self._copy_reflink_or_copy(source, target):
                     reflinked += 1
                 else:
                     copied += 1
-            shutil.copy2(snapshot / "manifest.json", temporary / "manifest.json")
+            (temporary / "manifest.json").write_bytes(manifest_bytes)
             descriptor = self._release_descriptor(snapshot)
             if descriptor is not None:
                 (temporary / ".release.infos.json").write_text(
                     json.dumps(descriptor, separators=(",", ":")) + "\n", encoding="utf-8"
                 )
                 os.chmod(temporary / ".release.infos.json", 0o600)
-            # Keep this marker beside the game view, not inside it: Zaap owns
-            # the directory contents and must be free to update them.
-            marker = parent / GAME_VIEW_MARKER
-            marker.write_text(json.dumps({
+            # Carry pending metadata through the directory rename for retry.
+            _write_json(temporary / (GAME_VIEW_MARKER + ".pending"), {
                 "snapshot": snapshot.name, "reflink_files": reflinked, "copied_files": copied,
-            }, sort_keys=True) + "\n", encoding="utf-8")
-            os.chmod(marker, 0o600)
-            os.chmod(temporary, 0o700)
+            })
             os.replace(temporary, destination)
+            _finish_view(destination)
             self._seed_repository_release(home_root, current_data)
             return destination
         except Exception:
             shutil.rmtree(temporary, ignore_errors=True)
             raise
 
+    @_profile_errors
+    @_serialize_copies
     def import_retro(self, home: Path) -> Path:
         """Promote a completed official Retro payload without importing state.
 
@@ -528,75 +672,75 @@ class ApplicationStore:
         because they happen to live beside the installed game.
         """
         try:
-            source = (home / GAME_RELATIVE).resolve(strict=True)
-            home_root = home.resolve(strict=True)
+            home_root = home
+            source = home / GAME_RELATIVE
+            with _directory(source):
+                pass
         except OSError as exc:
             raise ProfileError("official game directory is unavailable") from exc
         if not source.is_dir() or source.is_symlink() or not _inside(source, home_root):
             raise ProfileError("official game directory is unavailable")
         manifest = source / "manifest.json"
         try:
-            entries = json.loads(manifest.read_text(encoding="utf-8"))
+            manifest_bytes = _read(manifest)
+            entries = json.loads(manifest_bytes)
         except (OSError, ValueError) as exc:
             raise ProfileError("official game manifest is invalid") from exc
         if not isinstance(entries, dict) or "dofus1electron" not in entries:
             raise ProfileError("official game manifest has no Dofus executable")
-        allowed: list[Path] = []
-        for raw, metadata in entries.items():
-            relative = Path(raw)
-            if (not isinstance(raw, str) or relative.is_absolute() or ".." in relative.parts
-                    or not isinstance(metadata, dict) or not isinstance(metadata.get("size"), int)):
-                raise ProfileError("official game manifest contains an unsafe entry")
-            candidate = (source / relative).resolve(strict=True)
-            if not _inside(candidate, source) or candidate.is_symlink() or not candidate.is_file():
-                raise ProfileError("official game payload does not match its manifest")
-            if candidate.stat().st_size != metadata["size"]:
-                raise ProfileError("official game payload size does not match its manifest")
-            allowed.append(relative)
-        executable = source / "dofus1electron"
-        if not os.access(executable, os.X_OK):
-            raise ProfileError("official Dofus executable is not executable")
-        try:
-            with executable.open("rb") as handle:
-                if handle.read(4) != b"\x7fELF":
-                    raise ProfileError("official Dofus executable is not a Linux ELF file")
-        except OSError as exc:
-            raise ProfileError("official Dofus executable is unavailable") from exc
-        self._ensure_root()
-        self.games.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.games, 0o700)
-        snapshot = "retro-" + _sha256(manifest)[:24]
+        with _directory(self.games, create=True) as fd:
+            os.fchmod(fd, 0o700)
+        digest = hashlib.sha256(manifest_bytes).hexdigest()
+        snapshot = "retro-" + digest[:24]
         destination = self.games / snapshot
-        release = self._release_descriptor(source)
+        with tempfile.TemporaryDirectory(prefix=".retro-", dir=self.games) as directory:
+            staging = Path(directory)
+            reuse = destination.exists()
+            if reuse:
+                with _directory(destination):
+                    pass
+            else:
+                _admit_copy(staging, entries, len(manifest_bytes))
+                (staging / "manifest.json").write_bytes(manifest_bytes)
+                (staging / "manifest.json").chmod(0o444)
+            for raw, metadata in entries.items():
+                relative = Path(raw)
+                if (not relative.parts or relative.is_absolute() or ".." in relative.parts
+                        or not isinstance(metadata, dict) or not isinstance(metadata.get("size"), int)):
+                    raise ProfileError("official game manifest contains an unsafe entry")
+                with _regular(source / relative) as stream:
+                    info = os.fstat(stream.fileno())
+                    if info.st_size != metadata["size"]:
+                        raise ProfileError("official game payload size does not match its manifest")
+                    if raw == "dofus1electron":
+                        if not info.st_mode & 0o111:
+                            raise ProfileError("official Dofus executable is not executable")
+                        if stream.read(4) != b"\x7fELF":
+                            raise ProfileError("official Dofus executable is not a Linux ELF file")
+                        stream.seek(0)
+                    if not reuse:
+                        target = staging / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with target.open("xb") as output:
+                            shutil.copyfileobj(stream, output)
+                            if output.tell() != info.st_size:
+                                raise ProfileError("payload changed during import")
+                            os.fchmod(output.fileno(), 0o555 if info.st_mode & 0o111 else 0o444)
+            if not reuse:
+                for folder in staging.rglob("*"):
+                    if folder.is_dir():
+                        folder.chmod(0o555)
+                os.replace(staging, destination)
+        release = self._release_descriptor(destination)
         repository_release = self._repository_release(home_root, release["release"]) if release else None
         assets_name = f"retro-assets-{snapshot.removeprefix('retro-')}"
         assets_target = self.games / assets_name
-        assets_target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with _directory(assets_target, create=True):
+            pass
         for relative in RETRO_PUBLIC_ASSETS:
             source_asset = home_root / RETRO_REPOSITORY_RELATIVE / (release["release"] if release else "main") / relative
-            if source_asset.is_file() and not (assets_target / relative).exists():
-                target_asset = assets_target / relative
-                target_asset.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                shutil.copy2(source_asset, target_asset)
-                os.chmod(target_asset, 0o444)
+            self._copy_asset(source_asset, assets_target / relative, 0o444)
         if repository_release is not None:
             repository_release["assets"] = assets_name
-        if destination.is_dir():
-            self._write_current(snapshot, manifest, repository_release)
-            return destination
-        temporary = Path(tempfile.mkdtemp(prefix=".retro-", dir=self.games))
-        try:
-            shutil.copy2(manifest, temporary / "manifest.json")
-            for relative in allowed:
-                target = temporary / relative
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                shutil.copy2(source / relative, target)
-            for path in temporary.rglob("*"):
-                if path.is_file(): os.chmod(path, 0o555 if os.access(path, os.X_OK) else 0o444)
-                elif path.is_dir(): os.chmod(path, 0o555)
-            os.replace(temporary, destination)
-            self._write_current(snapshot, manifest, repository_release)
-            return destination
-        except Exception:
-            shutil.rmtree(temporary, ignore_errors=True)
-            raise
+        self._write_current(snapshot, digest, repository_release)
+        return destination

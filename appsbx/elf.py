@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,8 @@ import sysconfig
 import tempfile
 from typing import Iterable
 
-from .gpu import GpuInfo
+from .artifacts import ArtifactStore
+from .gpu import GpuInfo, gpu_cache_key
 from .syscall_guard import SyscallGuardError, build_guard
 
 
@@ -40,7 +42,7 @@ DT_STRSZ = 10
 DT_RPATH = 15
 DT_RUNPATH = 29
 # Bump whenever the staged runtime contract changes.
-BUNDLE_VERSION = 49
+BUNDLE_VERSION = 50
 VNC_BUNDLE_VERSION = 1
 GOOGLE_CHROME_ROOT = Path("/opt/google/chrome")
 GOOGLE_CHROME_EXECUTABLE = GOOGLE_CHROME_ROOT / "chrome"
@@ -193,6 +195,7 @@ def read_elf_info(path: Path) -> ELFInfo:
         raise ELFError(f"cannot inspect ELF file: {path.name}") from exc
 
 
+@lru_cache(maxsize=1)
 def _system_search_paths() -> tuple[Path, ...]:
     multiarch = sysconfig.get_config_var("MULTIARCH")
     paths = list(SYSTEM_LIBRARY_ROOTS)
@@ -322,6 +325,7 @@ def _stage_host_path(
     bundle_root: Path,
     staged: set[Path],
     allowed_roots: tuple[Path, ...] = SYSTEM_LIBRARY_ROOTS,
+    *, store: ArtifactStore | None = None,
 ) -> None:
     source = source.absolute()
     if source in staged:
@@ -340,13 +344,16 @@ def _stage_host_path(
         # Preserve the target at the lexical /lib path too, because /lib and
         # /usr are mounted as separate read-only trees inside the sandbox.
         lexical_target = Path(target) if os.path.isabs(target) else source.parent / target
-        _stage_host_path(lexical_target, bundle_root, staged, allowed_roots)
-        _stage_host_path(resolved, bundle_root, staged, allowed_roots)
+        _stage_host_path(lexical_target, bundle_root, staged, allowed_roots, store=store)
+        _stage_host_path(resolved, bundle_root, staged, allowed_roots, store=store)
     else:
         if not source.is_file():
             raise ELFError("ELF dependency is not a regular file")
         if not destination.exists():
-            shutil.copy2(source, destination)
+            if store:
+                store.stage(source, destination)
+            else:
+                shutil.copy2(source, destination)
 
 
 def _stage_regular_file(
@@ -596,6 +603,7 @@ def _stage_resource_tree(
     source: Path,
     bundle_root: Path,
     allowed_roots: tuple[Path, ...],
+    *, store: ArtifactStore | None = None,
 ) -> None:
     """Copy a fixed data tree while rejecting symlinks that escape it."""
     try:
@@ -605,17 +613,35 @@ def _stage_resource_tree(
     if not resolved.is_dir() or not any(_within(resolved, root) for root in allowed_roots):
         raise ELFError(f"display data is outside approved system roots: {source}")
     destination = bundle_root / resolved.relative_to("/")
-    shutil.copytree(resolved, destination, symlinks=True, dirs_exist_ok=True)
-    for root, directories, files in os.walk(resolved, followlinks=False):
-        for name in (*directories, *files):
-            item = Path(root) / name
-            if item.is_symlink():
-                try:
-                    target = item.resolve(strict=True)
-                except OSError as exc:
-                    raise ELFError(f"display data contains a broken symlink: {item}") from exc
-                if not any(_within(target, approved) for approved in allowed_roots):
-                    raise ELFError(f"display data symlink leaves approved roots: {item}")
+    # Validate symlinks in the same traversal that stages the data. A second
+    # recursive walk is particularly expensive for desktop icon themes.
+    def stage_directory(directory, output):
+        output.mkdir(parents=True, exist_ok=True)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                dest = output / entry.name
+                if entry.is_symlink():
+                    try:
+                        target = Path(entry.path).resolve(strict=True)
+                    except (OSError, RuntimeError) as exc:
+                        raise ELFError(f"display data contains a broken symlink: {entry.path}") from exc
+                    if not any(_within(target, approved) for approved in allowed_roots):
+                        raise ELFError(f"display data symlink leaves approved roots: {entry.path}")
+                    dest.symlink_to(os.readlink(entry.path))
+                elif entry.is_dir(follow_symlinks=False):
+                    if dest.is_symlink():
+                        raise ELFError("unsafe display destination")
+                    stage_directory(entry.path, dest)
+                elif entry.is_file(follow_symlinks=False):
+                    if store:
+                        store.stage(entry.path, dest)
+                    else:
+                        shutil.copy2(entry.path, dest)
+                else:
+                    raise ELFError(f"unexpected display resource: {entry.path}")
+        shutil.copystat(directory, output, follow_symlinks=False)
+
+    stage_directory(resolved, destination)
 
 
 def _write_gpu_sysfs_view(bundle_root: Path, gpu_info: GpuInfo) -> None:
@@ -793,13 +819,16 @@ def prepare_runtime_bundle(
     gpu_info: GpuInfo | None = None,
     trace_hardware: bool = False,
     shared_game_root: Path | None = None,
+    *, artifact_store: Path | None = None,
 ) -> RuntimeBundle:
     """Stage the executable closure and private compatibility helpers."""
-    if display_backend not in {"none", "xvfb", "host"}:
-        raise ELFError("display backend must be none, xvfb, or host")
+    if display_backend not in {"none", "xvfb", "host", "egl"}:
+        raise ELFError("display backend must be none, xvfb, host or egl")
     _validate_url_broker_display(display_backend, url_broker)
-    if gpu_info is not None and display_backend != "host":
-        raise ELFError("hardware GPU runtime requires the host display backend")
+    if display_backend == "egl" and gpu_info is None:
+        raise ELFError("offscreen EGL requires a render node")
+    if gpu_info is not None and display_backend not in {"host", "egl"}:
+        raise ELFError("hardware GPU runtime requires host or egl")
     df_script = synthetic_df_script(synthetic_disk_mb)
     app_root = app_root.resolve()
     entrypoint = _entrypoint(app_root, app_command)
@@ -815,8 +844,8 @@ def prepare_runtime_bundle(
         raise ELFError("display backend xvfb requested, but /usr/bin/Xvfb is not installed")
     browser_executable = _private_browser_source() if url_broker else None
     key = hashlib.sha256(entrypoint.read_bytes()).hexdigest()[:20]
-    display_key = "xvfb" if display_executable else ("host" if display_backend == "host" else "nodisplay")
-    gpu_key = f"gpu-{gpu_info.mesa_driver}" if gpu_info is not None else "gpu-none"
+    display_key = "nodisplay" if display_backend == "none" else display_backend
+    gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
     broker_key = "browser" if browser_executable is not None else "nobrowser"
     trace_key = "trace" if trace_hardware else "notrace"
     bundle_root = state_dir / f"runtime-v{BUNDLE_VERSION}-{key}-{game_key}-{display_key}-{gpu_key}-{broker_key}-{trace_key}-disk{synthetic_disk_mb}"
@@ -860,6 +889,7 @@ def prepare_runtime_bundle(
         raise ELFError("runtime bundle exists but its manifest is invalid")
 
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    store = ArtifactStore(artifact_store) if artifact_store else None
     temporary = Path(tempfile.mkdtemp(prefix=f".runtime-{key}-", dir=state_dir))
     staged: set[Path] = set()
     visited: set[Path] = set()
@@ -873,7 +903,10 @@ def prepare_runtime_bundle(
         # It therefore cannot affect bwrap, while every payload child inherits
         # the direct-syscall guard.
         try:
-            build_guard(temporary)
+            if store:
+                store.stage_guard(temporary)
+            else:
+                build_guard(temporary)
         except SyscallGuardError as exc:
             raise ELFError(str(exc)) from exc
         # Electron's Linux protocol-registration path launches xdg-settings
@@ -884,8 +917,15 @@ def prepare_runtime_bundle(
         shell_source = _display_helper_source(shell)
         if shell_source is None:
             raise ELFError(f"required runtime helper is unavailable: {shell}")
-        _stage_host_path(shell_source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS)
+        _stage_host_path(shell_source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
         queue.append(shell_source)
+        # procps reads the PID namespace's own procfs. Never mount host /proc.
+        for tool in (Path("/usr/bin/ps"), Path("/usr/bin/sleep")):
+            source = _display_helper_source(tool)
+            if source is None:
+                raise ELFError(f"required process utility unavailable: {tool}")
+            _stage_host_path(source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
+            queue.append(source)
         if game_entry is not None:
             # Observed from the official Dofus startup path: it uses grep in
             # a small shell probe. Stage precisely that standard utility and
@@ -894,7 +934,7 @@ def prepare_runtime_bundle(
             grep_source = _display_helper_source(grep)
             if grep_source is None:
                 raise ELFError(f"required Dofus compatibility helper is unavailable: {grep}")
-            _stage_host_path(grep_source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS)
+            _stage_host_path(grep_source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
             queue.append(grep_source)
         if trace_hardware:
             # This diagnostic tool is staged only on explicit request. It
@@ -904,7 +944,7 @@ def prepare_runtime_bundle(
                 source = _display_helper_source(helper)
                 if source is None:
                     raise ELFError(f"hardware trace helper is unavailable: {helper}")
-                _stage_host_path(source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS)
+                _stage_host_path(source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
                 queue.append(source)
             trace_script = temporary / "usr" / "bin" / "appsbx-trace"
             trace_script.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -930,8 +970,25 @@ def prepare_runtime_bundle(
             library = _find_system_library(library_name)
             if library is None:
                 raise ELFError(f"required NSS runtime module is unavailable: {library_name}")
-            _stage_host_path(library, temporary, staged)
+            _stage_host_path(library, temporary, staged, store=store)
             queue.append(library)
+        if gpu_info is not None:
+            # GLVND needs a vendor registration in addition to the Mesa DSO.
+            vendor = temporary / "usr/share/glvnd/egl_vendor.d/50_mesa.json"
+            vendor.parent.mkdir(parents=True, exist_ok=True)
+            vendor.write_text(json.dumps({
+                "file_format_version": "1.0.0", "ICD": {"library_path": "libEGL_mesa.so.0"},
+            }), encoding="ascii")
+            _stage_host_path(gpu_info.driver_library, temporary, staged, store=store)
+            queue.append(gpu_info.driver_library)
+        if display_backend == "egl":
+            # GBM and GLVND dynamically load Mesa outside the ELF closure.
+            for name in ("libEGL_mesa.so.0", "libgbm.so.1", "libudev.so.1"):
+                library = _find_system_library(name)
+                if library is None:
+                    raise ELFError(f"required EGL library is unavailable: {name}")
+                _stage_host_path(library, temporary, staged, store=store)
+                queue.append(library)
         if display_executable is not None or display_backend == "host":
             # Xvfb is launched inside the same bubblewrap root.  The shell and
             # helper tools are staged explicitly because the sandbox does not
@@ -947,7 +1004,7 @@ def prepare_runtime_bundle(
                 candidate = _display_helper_source(helper)
                 if candidate is None:
                     raise ELFError(f"display helper is outside approved system roots: {helper}")
-                _stage_host_path(helper, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS)
+                _stage_host_path(helper, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
             # Electron loads this through dlopen after the main ELF closure has
             # been staged.  Keep the dependency explicit and fail closed rather
             # than allowing a fallback to a host /usr or /lib mount.
@@ -966,54 +1023,52 @@ def prepare_runtime_bundle(
                 library = _find_system_library(library_name)
                 if library is None:
                     raise ELFError(f"required display library is unavailable: {library_name}")
-                _stage_host_path(library, temporary, staged)
+                _stage_host_path(library, temporary, staged, store=store)
                 queue.append(library)
             if gpu_info is not None:
-                _stage_host_path(gpu_info.driver_library, temporary, staged)
-                queue.append(gpu_info.driver_library)
                 # Xwayland's GLX path may request the legacy Intel DRI name
                 # even when EGL/Mesa maps i915 to iris. Keep the alias in the
                 # private bundle; do not expose the host DRI directory.
                 if gpu_info.kernel_driver == "i915":
                     legacy_intel = gpu_info.driver_library.with_name("i915_dri.so")
                     if legacy_intel.is_file():
-                        _stage_host_path(legacy_intel, temporary, staged)
+                        _stage_host_path(legacy_intel, temporary, staged, store=store)
                         queue.append(legacy_intel)
                 # GTK/Electron may load GDK-pixbuf modules after startup.
                 # Keep the loader cache and modules inside the private
                 # runtime; never allow a host /usr/lib fallback.
                 pixbuf = _find_system_library("libgdk_pixbuf-2.0.so.0")
                 if pixbuf is not None:
-                    _stage_host_path(pixbuf, temporary, staged)
+                    _stage_host_path(pixbuf, temporary, staged, store=store)
                     queue.append(pixbuf)
                 else:
                     raise ELFError("required GTK runtime library is unavailable: libgdk_pixbuf-2.0.so.0")
                 pixbuf_dir = Path("/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0")
                 pixbuf_loaders = pixbuf_dir / "loaders"
                 if pixbuf_loaders.is_dir():
-                    _stage_resource_tree(pixbuf_loaders, temporary, SYSTEM_LIBRARY_ROOTS)
+                    _stage_resource_tree(pixbuf_loaders, temporary, SYSTEM_LIBRARY_ROOTS, store=store)
                     # Loader modules are dlopened from loaders.cache, so their
                     # dependencies are not part of Electron's ELF closure.
                     # Stage the closure explicitly; otherwise GTK's native
                     # file chooser can abort while decoding its fallback icon.
                     for loader in pixbuf_loaders.glob("*.so"):
-                        _stage_host_path(loader, temporary, staged)
+                        _stage_host_path(loader, temporary, staged, store=store)
                         queue.append(loader)
                 pixbuf_cache = pixbuf_dir / "loaders.cache"
                 if pixbuf_cache.is_file():
                     _stage_regular_file(pixbuf_cache, temporary, SYSTEM_LIBRARY_ROOTS)
             resource_roots = (Path("/usr/share/X11"), Path("/usr/share/fonts"))
-            _stage_resource_tree(Path("/usr/share/X11/xkb"), temporary, resource_roots)
+            _stage_resource_tree(Path("/usr/share/X11/xkb"), temporary, resource_roots, store=store)
             for resource in (Path("/usr/share/X11/locale"), Path("/usr/share/fonts/X11/misc")):
                 if resource.is_dir():
-                    _stage_resource_tree(resource, temporary, resource_roots)
+                    _stage_resource_tree(resource, temporary, resource_roots, store=store)
             # Chromium's native font initialization requires a scalable
             # default sans font.  The host trace showed DejaVuSans.ttf being
             # opened; bitmap X11 fonts alone are insufficient and can trigger
             # a native fatal path in this Electron build.
             dejavu = Path("/usr/share/fonts/truetype/dejavu")
             if dejavu.is_dir():
-                _stage_resource_tree(dejavu, temporary, resource_roots)
+                _stage_resource_tree(dejavu, temporary, resource_roots, store=store)
             # GLib consults these fixed, non-identity resources during
             # Electron startup.  Stage them explicitly instead of exposing
             # the host's /usr/share tree.
@@ -1023,24 +1078,20 @@ def prepare_runtime_bundle(
                 Path("/usr/share/locale/locale.alias"),
             ):
                 if resource.is_dir():
-                    _stage_resource_tree(resource, temporary, data_roots)
+                    _stage_resource_tree(resource, temporary, data_roots, store=store)
                 elif resource.is_file():
                     _stage_regular_file(resource, temporary, data_roots)
-            # Electron's GTK file chooser resolves named place/action icons,
-            # then falls back to GTK's embedded ``image-missing.png``.  The
-            # previous status-only subset omitted both the Adwaita index (and
-            # its hicolor inheritance) and the named place icons, causing GTK
-            # to abort instead of merely showing a fallback glyph.  Icon and
-            # MIME assets are static package data: staging them creates no
-            # display-server, home-directory, or credential exposure.
+            # GTK's native chooser resolves named place/action icons and the
+            # Adwaita→hicolor inheritance chain.  These are fixed package
+            # assets, not host desktop or credential data.
             icon_root = Path("/usr/share/icons")
             for theme in ("Adwaita", "hicolor"):
                 theme_root = icon_root / theme
                 if theme_root.is_dir():
-                    _stage_resource_tree(theme_root, temporary, (icon_root,))
+                    _stage_resource_tree(theme_root, temporary, (icon_root,), store=store)
             mime_root = Path("/usr/share/mime")
             if mime_root.is_dir():
-                _stage_resource_tree(mime_root, temporary, (Path("/usr/share"),))
+                _stage_resource_tree(mime_root, temporary, (Path("/usr/share"),), store=store)
             queue.extend(helpers)
         if gpu_info is not None:
             _write_gpu_sysfs_view(temporary, gpu_info)
@@ -1051,7 +1102,7 @@ def prepare_runtime_bundle(
             # shared objects remain under the exact private /opt path expected
             # by Chromium; system dependencies are resolved below and staged
             # individually from approved library roots.
-            _stage_resource_tree(GOOGLE_CHROME_ROOT, temporary, (GOOGLE_CHROME_ROOT,))
+            _stage_resource_tree(GOOGLE_CHROME_ROOT, temporary, (GOOGLE_CHROME_ROOT,), store=store)
             browser_queue = [browser_executable]
             browser_visited: set[Path] = set()
             while browser_queue:
@@ -1069,7 +1120,7 @@ def prepare_runtime_bundle(
                         raise ELFError(f"unresolved private-browser dependency: {name}")
                     source, is_browser_file = dependency
                     if not is_browser_file:
-                        _stage_host_path(source, temporary, staged)
+                        _stage_host_path(source, temporary, staged, store=store)
                     browser_queue.append(source)
             staged_browser = temporary / browser_executable.relative_to("/")
             _write_private_xdg_open(temporary, browser_executable)
@@ -1096,7 +1147,7 @@ def prepare_runtime_bundle(
                     raise ELFError(f"unresolved ELF dependency: {name}")
                 source, is_app_file = dependency
                 if not is_app_file:
-                    _stage_host_path(source, temporary, staged)
+                    _stage_host_path(source, temporary, staged, store=store)
                 queue.append(source)
         fonts_config = temporary / "etc" / "appsbx-fonts.conf"
         fonts_config.parent.mkdir(parents=True, exist_ok=True, mode=0o755)

@@ -18,6 +18,7 @@ from .identity import Identity, ensure_profile_home
 from .syscall_guard import GUARD_NAME
 from .network import NetworkPlan
 from .profile import Profile
+from .resources import Limits
 
 
 @dataclass
@@ -28,6 +29,7 @@ class LaunchPlan:
     network_mode: str
     runtime_root: Path | None = None
     network_plan: NetworkPlan | None = None
+    limits: Limits = Limits()
 
 
 IDENTITY_DESTINATIONS = (
@@ -155,16 +157,18 @@ def prepare_plan(
 ) -> LaunchPlan:
     if network_mode not in {"stub", "real"}:
         raise ValueError("network_mode must be stub or real")
-    if display_backend not in {"none", "xvfb", "host"}:
-        raise ValueError("display_backend must be none, xvfb, or host")
+    if display_backend not in {"none", "xvfb", "host", "egl"}:
+        raise ValueError("display_backend must be none, xvfb, host or egl")
     if display_backend == "host" and host_display is None:
         raise ValueError("host display backend requires validated host display bindings")
     if display_backend != "host" and host_display is not None:
         raise ValueError("host display bindings require the host display backend")
     if gpu_mode not in {"auto", "software", "hardware"}:
         raise ValueError("gpu_mode must be auto, software, or hardware")
-    if gpu_mode == "hardware" and (display_backend != "host" or gpu_info is None):
-        raise ValueError("hardware GPU mode requires a validated host display and render node")
+    if display_backend == "egl" and (gpu_mode != "hardware" or network_mode != "stub"):
+        raise ValueError("offscreen EGL requires hardware mode and stub networking")
+    if gpu_mode == "hardware" and (display_backend not in {"host", "egl"} or gpu_info is None):
+        raise ValueError("hardware GPU mode requires host or egl and a validated render node")
     if gpu_mode != "hardware" and gpu_info is not None:
         raise ValueError("GPU information is only valid in hardware mode")
     if gpu_info is not None:
@@ -362,6 +366,13 @@ def prepare_plan(
             "--setenv", "LIBGL_ALWAYS_SOFTWARE", "1",
         ]
         argv.extend(["/usr/bin/appsbx-xvfb-exec", *app_command])
+    elif display_backend == "egl":
+        separator = argv.index("--")
+        argv[separator:separator] = [
+            "--setenv", "LIBGL_DRIVERS_PATH", str(gpu_info.driver_library.parent),
+            "--setenv", "EGL_PLATFORM", "gbm",
+        ]
+        argv.extend(app_command)
     elif display_backend == "host":
         separator = argv.index("--")
         display_args: list[str] = []
@@ -490,7 +501,7 @@ def _execution_command(plan: LaunchPlan) -> list[str]:
     # No synthetic identity descriptors are inherited. All identity sources
     # are mounted directly by bubblewrap from the private state directory.
     if plan.network_mode == "stub":
-        return plan.argv
+        return plan.limits.command(plan.argv)
     if plan.network_plan is None or plan.network_plan.definition is None:
         raise ValueError("real network execution requires a prepared network plan")
     helper = Path(os.environ.get("APPSBX_NETWORK_HELPER", "/usr/libexec/appsbx-net-helper"))
@@ -513,6 +524,8 @@ def _execution_command(plan: LaunchPlan) -> list[str]:
         command.extend(["--gateway", str(definition.gateway)])
     for server in definition.dns_servers:
         command.extend(["--dns", str(server)])
+    if plan.limits.enabled():
+        command.extend(["--limits", *plan.limits.arguments()])
     command.extend(["--", *plan.argv])
     # The helper is root-owned and independently validates the Bubblewrap
     # command. CLI launches use sudo; the GUI sets pkexec so authorization is
@@ -564,8 +577,11 @@ def execute(plan: LaunchPlan, vnc_service=None) -> int:
                 "sudo real-network launches require a terminal; run sandboxctl "
                 "from a terminal or use APPSBX_PRIVILEGE_BACKEND=pkexec"
             )
+        environment = _minimal_host_env()
+        if plan.limits.enabled():
+            environment["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
         process = subprocess.Popen(
-            command, env=_minimal_host_env(), pass_fds=(),
+            command, env=environment, pass_fds=(),
             # sudo must retain the foreground terminal for password prompts.
             # Direct and pkexec launches still receive an independent session.
             start_new_session=not sudo_cli,

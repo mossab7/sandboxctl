@@ -10,7 +10,8 @@ import sys
 import time
 
 from .instances import InstanceRecord, InstanceStore, active_interface_users, discover_egresses
-from .app_store import ApplicationStore
+from .app_store import ApplicationStore, StorageError
+from .gpu import detect_hardware_gpu, GpuError
 from .network import DEFAULT_EGRESS_DIR, load_egress_definition
 from .paths import PROJECT_ROOT, state_root
 from .profile import ProfileError, load_profiles
@@ -112,6 +113,7 @@ if QT_AVAILABLE:
         def __init__(self, store: InstanceStore, parent: QObject | None = None):
             super().__init__(parent)
             self.store = store
+            self.gpu_mode = "hardware"
             self.processes: dict[str, QProcess] = {}
             self.pending_delete: set[str] = set()
             self.stopping: set[str] = set()
@@ -160,7 +162,7 @@ if QT_AVAILABLE:
                     # Bubblewrap/network namespace as Zaap. Never delegate
                     # authentication URLs to the host desktop.
                     "--url-broker", "browser",
-                    "--gpu-mode", "hardware",
+                    "--gpu-mode", self.gpu_mode,
                     *( ["--private-game"] if private_game else [] ),
                     "--execute", "--",
                     "/opt/app/zaap",
@@ -573,7 +575,7 @@ if QT_AVAILABLE:
                 self.network.setCurrentIndex(current)
             self.network.currentIndexChanged.connect(lambda _index: self.networkChanged.emit(record.key, self.network.currentData()))
             details.addWidget(self.network)
-            display = QLabel("Native desktop  ·  hardware graphics")
+            display = QLabel("Native desktop  ·  graphics selected at launch")
             display.setObjectName("displayBadge")
             details.addWidget(display)
             if interface_users and record.network in interface_users:
@@ -702,7 +704,7 @@ if QT_AVAILABLE:
             self.update_game_button.hide()
             header.addWidget(self.update_game_button)
             content_layout.addLayout(header)
-            self.notice = QLabel("Each realm keeps its own profile and network path. Display and graphics are ready for you.")
+            self.notice = QLabel("Each realm keeps its own profile and network path. Choose graphics for the next launch.")
             self.notice.setObjectName("notice")
             content_layout.addWidget(self.notice)
             summary = QFrame()
@@ -713,7 +715,26 @@ if QT_AVAILABLE:
             self.running_stat.setObjectName("summaryPrimary")
             self.network_stat = QLabel(f"{len(self.egresses)} network paths")
             self.network_stat.setObjectName("summaryItem")
-            self.gpu_stat = QLabel("Native GPU ready")
+            self.graphics = QComboBox()
+            self.graphics.setAccessibleName("Graphics for new launches")
+            self.graphics.addItem("Hardware", "hardware")
+            self.graphics.addItem("Software", "software")
+            self.graphics.currentIndexChanged.connect(self._choose_graphics)
+            try:
+                detect_hardware_gpu()
+                status = "GPU detected · unverified"
+            except (GpuError, OSError):
+                status = "GPU unavailable"
+            self.gpu_stat = QLabel(status)
+            summary_layout.addWidget(self.graphics)
+            self.test_gpu = QPushButton("Test GLX")
+            self.test_gpu.setToolTip("Run a disposable GLX check with the host display and one render node")
+            self.test_gpu.clicked.connect(self._test_glx)
+            self.glx_process = QProcess(self)
+            self.glx_process.setWorkingDirectory(str(PROJECT_ROOT))
+            self.glx_process.finished.connect(self._glx_finished)
+            self.glx_process.errorOccurred.connect(self._glx_error)
+            summary_layout.addWidget(self.test_gpu)
             self.gpu_stat.setObjectName("summaryItem")
             for widget in (self.running_stat, self.network_stat, self.gpu_stat):
                 summary_layout.addWidget(widget)
@@ -821,6 +842,27 @@ if QT_AVAILABLE:
             self.egress_timer.timeout.connect(self.refresh_egresses)
             self.egress_timer.start()
 
+        def _choose_graphics(self, index):
+            self.controller.gpu_mode = self.graphics.itemData(index)
+
+        def _test_glx(self):
+            self.test_gpu.setEnabled(False)
+            self.gpu_stat.setText("Testing GLX…")
+            self.glx_process.start(sys.executable, ["-m", "appsbx.diagnostic", "--graphics", "glx"])
+
+        def _glx_finished(self, code, status):
+            success = status == QProcess.ExitStatus.NormalExit and code == 0
+            self.gpu_stat.setText("GLX verified" if success else "GLX not verified")
+            if self.glx_process.isOpen():
+                details = bytes(self.glx_process.readAllStandardError()).decode(errors="replace")
+                self.gpu_stat.setToolTip(details[-512:])
+                self.glx_process.readAllStandardOutput()
+            self.test_gpu.setEnabled(True)
+
+        def _glx_error(self, error):
+            self.gpu_stat.setText("GLX not verified")
+            self.test_gpu.setEnabled(True)
+
         def show_section(self, section: str) -> None:
             """Switch the sidebar section without touching backend state."""
             self.section = section
@@ -910,6 +952,9 @@ if QT_AVAILABLE:
             for record in records:
                 try:
                     game = self.application_store.import_retro(self.store.identity_dir(record) / "home")
+                except StorageError as exc:
+                    QMessageBox.warning(self, "Storage unavailable", str(exc))
+                    return
                 except ProfileError:
                     continue
                 QMessageBox.information(
@@ -964,6 +1009,11 @@ if QT_AVAILABLE:
             self.show_section("settings")
 
         def closeEvent(self, event) -> None:
+            if self.glx_process.state() != QProcess.ProcessState.NotRunning:
+                self.glx_process.terminate()
+                if not self.glx_process.waitForFinished(3000):
+                    event.ignore()
+                    return
             self.controller.shutdown()
             event.accept()
 
@@ -1142,8 +1192,8 @@ if QT_AVAILABLE:
                     f"REALM\n{record.name}\n\nSTATUS\n{record.state}\n\nNETWORK\n{record.network}\n\n"
                     f"IDENTITY\n{identity.hostname}\n{identity.hardware.platform}\n"
                     f"{identity.hardware.cpu_model} · {identity.hardware.ram_mb // 1024} GB RAM\n\n"
-                    f"STORAGE\n{identity.hardware.disk_model} · {identity.hardware.disk_size_mb // 1000} GB\n\n"
-                    f"GRAPHICS\nHardware GPU requested\n\nRUNTIME LOG\n"
+                    f"STORAGE\n{identity.hardware.disk_model} · {identity.hardware.disk_size_mb:,} MiB (declared)\n\n"
+                    f"GRAPHICS\nNext launch: {self.controller.gpu_mode}\n\nRUNTIME LOG\n"
                 )
             except Exception as exc:
                 overview = f"REALM\n{record.name}\n\nDETAILS UNAVAILABLE\n{exc}\n\nRUNTIME LOG\n"

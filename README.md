@@ -72,11 +72,17 @@ Removal preserves state unless `--purge-state` is explicitly supplied.
 
 ## Boundaries and support
 
+The namespace backend requires no hypervisor. For a disposable offscreen GPU
+test, run `python3 -m appsbx.diagnostic --graphics egl`. It uses one render
+node without connecting to the host desktop. See [offscreen mode](docs/DIAGNOSTIC.md#lightweight-offscreen-mode).
+
 The GUI uses hardware graphics and the native desktop by default. GPU
 acceleration necessarily exposes the real render device and driver to graphics
 APIs; this is not a virtual machine. Real networking requires the privileged
 helper installed by the installer. It is fail-closed for the selected egress;
 stub mode remains offline.
 
-For diagnostics and developer details, see [docs/](docs/). Do not copy browser
+See the [hardware capability matrix](docs/HARDWARE-CAPABILITIES.md) and [diagnostic commands](docs/DIAGNOSTIC.md). Do not copy browser
 profiles, credentials, or game files directly between realms.
+
+See the [AppSBX gap report](docs/APPSBX-GAP-REPORT.md) for current limits and the [process and storage checks](docs/DIAGNOSTIC.md#process-listing) for operator instructions.

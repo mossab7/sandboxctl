@@ -53,25 +53,25 @@ class Check:
 
 PACKAGE_MAP: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {
-        "core": ("python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1"),
+        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1"),
         "network": ("iptables", "network-manager"),
         "display": ("xvfb", "x11vnc", "tigervnc-viewer", "x11-xkb-utils"),
         "gpu": ("mesa-utils", "libgl1-mesa-dri", "libegl1", "libdrm2"),
     },
     "dnf": {
-        "core": ("python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit"),
+        "core": ("procps-ng", "coreutils", "python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit"),
         "network": ("iptables-nft", "NetworkManager"),
         "display": ("xorg-x11-server-Xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "libdrm"),
     },
     "pacman": {
-        "core": ("python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit"),
+        "core": ("procps-ng", "coreutils", "python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit"),
         "network": ("iptables-nft", "networkmanager"),
         "display": ("xorg-server-xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa", "libglvnd", "libdrm"),
     },
     "zypper": {
-        "core": ("python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit"),
+        "core": ("procps", "coreutils", "python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit"),
         "network": ("iptables", "NetworkManager"),
         "display": ("xorg-x11-server", "x11vnc", "tigervnc"),
         "gpu": ("Mesa-dri", "Mesa-libGL1", "libdrm2"),
@@ -267,6 +267,8 @@ def write_launchers(root: Path, state_dir: Path, *, dry_run: bool = False,
 
 def install_helper(root: Path, *, dry_run: bool = False) -> list[list[str]]:
     commands = [
+        ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0644",
+         str(root / "appsbx/resources.py"), "/usr/libexec/appsbx-scope.py"],
         ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0755", str(root / "appsbx/network_helper.py"), str(HELPER_DESTINATION)],
         ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0644", str(root / "appsbx/network.py"), str(HELPER_NETWORK_DESTINATION)],
     ]

@@ -7,6 +7,7 @@ or mount the host GPU control nodes, sysfs tree, or arbitrary driver paths.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -64,10 +65,27 @@ def detect_hardware_gpu(
     ),
 ) -> GpuInfo:
     """Discover one usable GPU without falling back to llvmpipe/SwiftShader."""
-    nodes = sorted(dev_root.glob("renderD*"))
-    node = next((item for item in nodes if _valid_render_node(item)), None)
-    if node is None:
-        raise GpuError("hardware GPU mode requires an accessible DRM render node")
+    failures = []
+    for node in sorted(dev_root.glob("renderD*")):
+        if not _valid_render_node(node):
+            continue
+        try:
+            return _candidate(node, sys_root, library_roots)
+        except (GpuError, OSError, RuntimeError) as exc:
+            failures.append(f"{node.name}: {exc}")
+    raise GpuError("; ".join(failures) or "hardware GPU mode requires an accessible DRM render node")
+
+
+def gpu_cache_key(info: GpuInfo) -> str:
+    """Separate driver upgrades and devices using the same Mesa module."""
+    node = info.render_node.stat()
+    driver = info.driver_library.stat()
+    stamp = (info, node.st_rdev, node.st_ino, info.sysfs_device.stat().st_ino,
+             driver.st_dev, driver.st_ino, driver.st_size, driver.st_ctime_ns)
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()[:24]
+
+
+def _candidate(node: Path, sys_root: Path, library_roots: tuple[Path, ...]) -> GpuInfo:
     driver_link = sys_root / node.name / "device" / "driver"
     try:
         sysfs_device = (sys_root / node.name / "device").resolve(strict=True)

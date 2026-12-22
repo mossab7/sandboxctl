@@ -9,7 +9,7 @@ from unittest import mock
 from appsbx.cli import _named_instance_profile, parser
 from appsbx.identity import identity_report, load_identity_for_inspection
 from appsbx.identity_registry import IdentityRegistry
-from appsbx.instances import BUNDLED_APP_ROOT, InstanceStore, active_interface_users, discover_egresses, instance_app_root
+from appsbx.instances import InstanceStore, active_interface_users, discover_egresses, instance_app_root
 from appsbx.network import EgressDefinition, _live_interface_definition
 import ipaddress
 from appsbx.profile import ProfileError, load_profile
@@ -171,8 +171,19 @@ class InstanceStoreTests(unittest.TestCase):
 
     def test_default_app_root_is_project_relative_and_cwd_independent(self):
         with mock.patch.dict("os.environ", {}, clear=True), tempfile.TemporaryDirectory() as directory:
-            with mock.patch("os.getcwd", return_value=directory):
-                self.assertEqual(instance_app_root(), BUNDLED_APP_ROOT.resolve())
+            root = Path(directory)
+            bundled = root / "apps/zaap.AppDir"
+            managed = root / "managed"
+            for app in (bundled, managed):
+                app.mkdir(parents=True)
+                (app / "zaap").touch(mode=0o755)
+            with (mock.patch("os.getcwd", return_value=directory),
+                  mock.patch("appsbx.instances.BUNDLED_APP_ROOT", bundled),
+                  mock.patch("appsbx.instances.ApplicationStore.launcher_root") as selected):
+                selected.return_value = None
+                self.assertEqual(instance_app_root(), bundled)
+                selected.return_value = managed
+                self.assertEqual(instance_app_root(), managed)
 
     def test_explicit_app_root_requires_zaap_executable(self):
         with tempfile.TemporaryDirectory() as directory:

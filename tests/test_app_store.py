@@ -11,6 +11,154 @@ from appsbx.profile import ProfileError
 
 
 class ApplicationStoreTests(unittest.TestCase):
+    def test_storage_admission_and_interrupted_copy(self):
+        import errno
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = ApplicationStore(root / "state")
+            self._game(root / "source")
+            empty = SimpleNamespace(f_frsize=4096, f_bavail=0, f_files=1, f_favail=0)
+            with patch("os.fstatvfs", return_value=empty), self.assertRaisesRegex(ProfileError, "storage"):
+                store.import_retro(root / "source")
+            self.assertIsNone(store.game_root())
+            snapshot = store.import_retro(root / "source")
+            home = root / "other"
+            home.mkdir()
+            with patch("os.fstatvfs", return_value=empty), self.assertRaisesRegex(ProfileError, "storage"):
+                store.materialize_retro(home)
+            with patch.object(store, "_copy_reflink_or_copy", side_effect=OSError(errno.ENOSPC, "full")):
+                with self.assertRaisesRegex(ProfileError, "full"):
+                    store.materialize_retro(home)
+            self.assertEqual(store.game_root(), snapshot)
+            self.assertFalse((home / ".config/Ankama/Retro").exists())
+            self.assertFalse(list(home.rglob(".retro-view-*")))
+            self.assertTrue(store.materialize_retro(home).is_dir())
+
+    def test_auxiliary_metadata_excludes_private_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "source"
+            self._game(home)
+            repo = Path(".config/zaap/repositories/production/retro/main")
+            files = ["information.json", "data/release.json", "release.json"]
+            for name in files:
+                path = home / repo / name
+                data = json.loads(path.read_text())
+                data["private"] = "fixture-secret"
+                if name == "release.json":
+                    data["id"] = {"token": "fixture-secret"}
+                path.write_text(json.dumps(data))
+            store = ApplicationStore(root / "state")
+            store.import_retro(home)
+            other = root / "other"
+            other.mkdir()
+            store.materialize_retro(other)
+            for path in [store.current, *(other / repo / name for name in files)]:
+                self.assertNotIn("fixture-secret", path.read_text())
+
+    def test_existing_private_view_rejects_linked_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._game(root / "source")
+            store = ApplicationStore(root / "state")
+            store.import_retro(root / "source")
+            home = root / "home"
+            home.mkdir()
+            executable = store.materialize_retro(home) / "dofus1electron"
+            executable.unlink()
+            executable.symlink_to(root / "source/.config/Ankama/Retro/dofus1electron")
+            with self.assertRaises(ProfileError):
+                store.materialize_retro(home)
+
+    def test_missing_payload_reports_profile_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = self._game(root / "home")
+            store = ApplicationStore(root / "state")
+            (game / "resources.pak").unlink()
+            with self.assertRaisesRegex(ProfileError, "resources.pak"):
+                store.import_retro(root / "home")
+            self.assertIsNone(store.game_root())
+
+    def test_view_publication_recovery(self):
+        from unittest.mock import patch
+        from appsbx.app_store import GAME_VIEW_MARKER
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._game(root / "source")
+            store = ApplicationStore(root / "state")
+            snapshot = store.import_retro(root / "source")
+            home = root / "home"
+            home.mkdir()
+            view = home / ".config/Ankama/Retro"
+            marker = view.parent / GAME_VIEW_MARKER
+            replace = os.replace
+
+            def interrupt(src, dst, **kwargs):
+                if Path(dst).name == "Retro":
+                    raise OSError("interrupted install")
+                replace(src, dst, **kwargs)
+
+            with patch("os.replace", interrupt), self.assertRaises((OSError, ProfileError)):
+                store.materialize_retro(home)
+            self.assertFalse(marker.exists())
+            self.assertFalse(view.exists())
+
+            def interrupt_marker(src, dst, **kwargs):
+                if Path(dst).name == GAME_VIEW_MARKER:
+                    raise OSError("interrupted marker")
+                replace(src, dst, **kwargs)
+
+            with patch("os.replace", interrupt_marker), self.assertRaises((OSError, ProfileError)):
+                store.materialize_retro(home)
+            self.assertTrue(view.exists())
+            self.assertFalse(marker.exists())
+            store.materialize_retro(home)
+            self.assertEqual(json.loads(marker.read_text())["snapshot"], snapshot.name)
+
+    def test_import_copies_validated_descriptor(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = self._game(root / "home")
+            payload = game / "resources.pak"
+            original = os.fstat
+
+            def replace_after_stat(fd):
+                result = original(fd)
+                if not payload.is_symlink() and result.st_ino == payload.stat().st_ino:
+                    payload.unlink()
+                    payload.symlink_to(game / "migration.launcher.json")
+                return result
+
+            with patch("os.fstat", replace_after_stat):
+                snapshot = ApplicationStore(root / "state").import_retro(root / "home")
+            self.assertTrue(payload.is_symlink())
+            self.assertEqual((snapshot / payload.name).read_bytes(), b"content")
+
+    def test_no_linked_imports(self):
+        for kind in ("asset", "parent", "payload", "manifest"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                home = root / "home"
+                game = self._game(home)
+                data = home / ".config/zaap/repositories/production/retro/main/data"
+                if kind == "asset":
+                    (data / "icon.png").symlink_to(game / "resources.pak")
+                else:
+                    path = {"parent": data, "payload": game / "resources.pak",
+                            "manifest": game / "manifest.json"}[kind]
+                    path.symlink_to(path.rename(path.with_name("original")))
+                store = ApplicationStore(root / "state")
+                with self.assertRaises(ProfileError):
+                    store.import_retro(home)
+                self.assertIsNone(store.game_root())
+
     def _game(self, home: Path) -> Path:
         root = home / ".config/Ankama/Retro"
         root.mkdir(parents=True)
@@ -32,16 +180,10 @@ class ApplicationStoreTests(unittest.TestCase):
         repository = home / ".config/zaap/repositories/production/retro/main"
         repository.mkdir(parents=True)
         (repository / "release.json").write_text(json.dumps({
-            "_schemaVersion": 1,
-            "gameId": 101,
-            "gameName": "Retro",
-            "gameOrder": 2,
-            "gameUid": "retro",
-            "location": "/home/source/.config/Ankama/Retro",
-            "isInstalling": False,
-            "repositoryVersion": "6.0_1.49.9.5673.465-64394b4",
-            "version": "6.0_1.49.9.5673.465-64394b4",
-            "accountToken": "must-not-cross-realms",
+            "_schemaVersion": 1, "gameId": 101, "gameName": "Retro", "gameOrder": 2,
+            "gameUid": "retro", "location": "/home/source/.config/Ankama/Retro",
+            "isInstalling": False, "repositoryVersion": "6.0_1.49.9.5673.465-64394b4",
+            "version": "6.0_1.49.9.5673.465-64394b4", "accountToken": "must-not-cross-realms",
         }), encoding="utf-8")
         (repository / "information.json").write_text('{"_schemaVersion":1,"version":"hash"}', encoding="utf-8")
         (repository / "data").mkdir()
@@ -106,7 +248,6 @@ class ApplicationStoreTests(unittest.TestCase):
             self.assertTrue((second / ".config/zaap/repositories/production/retro/main/information.json").is_file())
             self.assertTrue((second / ".config/zaap/repositories/production/retro/main/data/release.json").is_file())
             self.assertFalse((second / ".config/zaap/Settings").exists())
-            # A launcher-owned record must not be overwritten at later runs.
             record_path.write_text('{"launcher":"owns-this"}', encoding="utf-8")
             store.materialize_retro(second)
             self.assertEqual(json.loads(record_path.read_text(encoding="utf-8")), {"launcher": "owns-this"})

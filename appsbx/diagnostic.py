@@ -1,0 +1,204 @@
+"""Local profile checks and a disposable two-home write isolation test."""
+import argparse
+import json
+from pathlib import Path
+import secrets
+import shutil
+import tempfile
+import subprocess
+
+from .display import create_private_display, remove_private_display
+
+from .elf import prepare_runtime_bundle
+from .gpu import detect_hardware_gpu
+from .host_display import detect_host_display
+from .hardware import CATALOG, HardwareProfile
+from .identity import ensure_identity, _new_identity, _materialize_generated_identity
+from .profile import load_profile
+from .resources import Limits, add_limits, requested_limits
+from .runtime import execute, prepare_plan
+
+
+def check_profile(path: Path) -> HardwareProfile:
+    raw = json.loads(path.read_bytes())
+    if not isinstance(raw, dict):
+        raise ValueError("expected a hardware object or identity record")
+    return HardwareProfile.from_dict(raw.get("hardware", raw))
+
+
+def check_isolation(root: Path) -> None:
+    profile = load_profile(Path(__file__).resolve().parents[1] / "profiles/example.toml")
+    app = root / "app"
+    app.mkdir()
+    shutil.copy2("/bin/sh", app / "check")
+    token = secrets.token_hex(16)
+    first = ensure_identity(profile, root / "first")
+    second = ensure_identity(profile, root / "second")
+    marker = first.home_dir / "private-marker"
+    marker.write_text(token)
+    for identity, expected in ((second, "second"), (first, "first")):
+        bundle = prepare_runtime_bundle(app, ["/opt/app/check"], identity.state_dir.parent)
+        command = """
+            set -eu
+            cd "$HOME"
+            if [ "$1" = first ]; then
+                [ -f private-marker ] && [ ! -e receipt ] || exit 21
+            else
+                [ ! -e private-marker ] || exit 22
+            fi
+            printf '%s' "$1" > receipt
+        """
+        plan = prepare_plan(profile, identity, app,
+                            ["/opt/app/check", "-c", command, "check", expected], "stub", bundle)
+        if execute(plan) != 0:
+            raise RuntimeError("guest isolation check failed")
+    if marker.read_text() != token or any(
+        (identity.home_dir / "receipt").read_text() != label
+        for identity, label in ((first, "first"), (second, "second"))
+    ):
+        raise RuntimeError("private home contents changed unexpectedly")
+
+
+def check_processes(root: Path) -> None:
+    """A target shell must see itself, a live child and ps, but no host marker."""
+    profile = load_profile(Path(__file__).resolve().parents[1] / "profiles/example.toml")
+    app = root / "app"
+    app.mkdir()
+    shutil.copy2("/bin/sh", app / "check")
+    identity = ensure_identity(profile, root / "state")
+    command = ["/opt/app/check", "-c", """
+        set -eu
+        sleep 30 &
+        child=$!
+        trap 'kill "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :' EXIT
+        printf '%s %s' "$$" "$child" > "$HOME/ids"
+        ps aux > "$HOME/aux"
+        ps -ef > "$HOME/full"
+        ps -eww -o pid=,ppid=,comm=,args= > "$HOME/listing"
+        kill -0 "$child"
+    """]
+    bundle = prepare_runtime_bundle(app, command, identity.state_dir)
+    plan = prepare_plan(profile, identity, app, command, "stub", bundle)
+    marker = "host-" + secrets.token_hex(16)
+    with subprocess.Popen([marker, "60"], executable="/usr/bin/sleep") as host:
+        try:
+            if execute(plan) or host.poll() is not None:
+                raise RuntimeError("process listing or host control failed")
+            listing = (identity.home_dir / "listing").read_text()
+            parent, child = (identity.home_dir / "ids").read_text().split()
+            for filename in ("aux", "full"):
+                output = (identity.home_dir / filename).read_text()
+                visible = {line.split()[1] for line in output.splitlines()[1:] if line.strip()}
+                if marker in output or not {"1", parent, child} <= visible:
+                    raise RuntimeError(f"unexpected ps {filename} output")
+            rows = {pid: (ppid, name) for pid, ppid, name, *_ in
+                    (line.split(None, 3) for line in listing.splitlines())}
+            if (marker in listing or parent not in rows or "1" not in rows
+                    or rows.get(child) != (parent, "sleep") or (parent, "ps") not in rows.values()):
+                raise RuntimeError("unexpected process visibility or parentage")
+        finally:
+            host.terminate()
+    print("PASS guest ps sees PID 1, target, child and ps. Host control excluded.")
+
+
+def workload_size(hw: HardwareProfile) -> tuple[int, int, int]:
+    workers = min(hw.logical_cpus, 16)
+    memory = max(workers, min(hw.ram_mb // 1024, 64))
+    return workers, memory, min(hw.disk_size_mb // 1024, 1024)
+
+
+def check_workload(root: Path, hardware: HardwareProfile | None, limits: Limits = Limits()) -> None:
+    project = Path(__file__).resolve().parents[1]
+    profile = load_profile(project / "profiles/example.toml")
+    app = root / "app"
+    app.mkdir()
+    subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-pthread",
+                    str(project / "native/workload.c"), "-lX11", "-o", str(app / "workload")],
+                   check=True, timeout=60)
+    (root / "state").mkdir(mode=0o700)
+    identity = _new_identity(profile, root / "state", hardware)
+    _materialize_generated_identity(identity, profile)
+    hw = identity.hardware
+    workers, memory, io = workload_size(hw)
+    print(f"RUN {hw.catalog_id} workers={workers} memory={memory}MiB file={io}KiB", flush=True)
+    command = ["/opt/app/workload", str(workers), str(memory), str(io)]
+    bundle = prepare_runtime_bundle(app, command, identity.state_dir, "xvfb", hw.disk_size_mb)
+    display = create_private_display(identity.state_dir)
+    try:
+        plan = prepare_plan(profile, identity, app, command, "stub", bundle, "xvfb",
+                            display_socket_dir=display.x11_dir, display_number=display.display_number)
+        plan.limits = limits
+        status = execute(plan)
+        if status:
+            raise RuntimeError(f"guest workload exited with status {status}")
+        if (identity.home_dir / "work.bin").read_bytes() != b"Z" * (io * 1024):
+            raise RuntimeError("host verification of guest file failed")
+        print("PASS host verification of private file")
+    finally:
+        remove_private_display(display, identity.state_dir)
+
+
+def check_graphics(root: Path, hardware: HardwareProfile | None, backend: str) -> None:
+    project = Path(__file__).resolve().parents[1]
+    profile = load_profile(project / "profiles/example.toml")
+    gpu = detect_hardware_gpu()
+    display = detect_host_display() if backend == "glx" else None
+    mode = "host" if display else "egl"
+    app = root / "app"
+    app.mkdir()
+    subprocess.run(["cc", "-O2", "-Wall", "-Wextra", str(project / "native/graphics_check.c"),
+                    "-lGL", "-lEGL", "-lX11", "-lgbm", "-o", str(app / "graphics")],
+                   check=True, timeout=60)
+    state = root / "state"
+    state.mkdir(mode=0o700)
+    identity = _new_identity(profile, state, hardware)
+    _materialize_generated_identity(identity, profile)
+    command = ["/opt/app/graphics", backend, str(gpu.render_node)]
+    bundle = prepare_runtime_bundle(app, command, state, mode, identity.hardware.disk_size_mb,
+                                    gpu_info=gpu)
+    plan = prepare_plan(profile, identity, app, command, "stub", bundle, mode,
+                        host_display=display, gpu_mode="hardware", gpu_info=gpu)
+    status = execute(plan)
+    if status:
+        raise RuntimeError(f"{backend} hardware verification failed ({status})")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, help="hardware JSON or identity.json")
+    parser.add_argument("--processes", action="store_true", help="verify PID namespace using ps")
+    parser.add_argument("--isolation", action="store_true", help="launch two disposable stub guests")
+    parser.add_argument("--workload", action="store_true", help="run a bounded guest workload with Xvfb")
+    parser.add_argument("--graphics", choices=("glx", "egl", "gles"),
+                        help="test one render node, with host display access only for GLX")
+    add_limits(parser)
+    args = parser.parse_args(argv)
+    print(f"PASS catalog loaded ({len(CATALOG)} configurations)", flush=True)
+    try:
+        limits = requested_limits(args)
+        if limits.enabled() and (not args.workload or args.graphics or args.isolation or args.processes):
+            raise ValueError("limits require --workload alone")
+        hardware = check_profile(args.profile) if args.profile else None
+        if hardware:
+            print("PASS hardware profile")
+        if args.workload:
+            with tempfile.TemporaryDirectory() as directory:
+                check_workload(Path(directory), hardware, limits)
+        if args.graphics:
+            with tempfile.TemporaryDirectory() as directory:
+                check_graphics(Path(directory), hardware, args.graphics)
+        if args.processes:
+            with tempfile.TemporaryDirectory() as directory:
+                check_processes(Path(directory))
+        if args.isolation:
+            with tempfile.TemporaryDirectory() as directory:
+                check_isolation(Path(directory))
+            print("PASS private home isolation")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"FAIL {exc}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

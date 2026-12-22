@@ -13,6 +13,7 @@ import argparse
 import ctypes
 import ipaddress
 import os
+import pwd
 from pathlib import Path
 import signal
 import shlex
@@ -305,6 +306,28 @@ def _child_command(netns: str, exec_uid: int, exec_gid: int, command: list[str])
     ]
 
 
+def _check_scope_owner(uid, gid):
+    # The configured guest IDs cannot select another account's user manager.
+    caller = os.environ.get("SUDO_UID") or os.environ.get("PKEXEC_UID")
+    if caller != str(uid):
+        raise NetworkError("resource scope must belong to the invoking account")
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError as exc:
+        raise NetworkError("resource scope account unavailable") from exc
+    if account.pw_gid != gid:
+        raise NetworkError("scope requires the invoking account's primary group")
+
+
+def _scope_payload(command, limits, uid, net_inode):
+    if uid <= 0 or len(limits) != 3 or not any(limits) or min(limits) < 0:
+        raise NetworkError("invalid resource scope")
+    return ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LANG=C",
+            f"XDG_RUNTIME_DIR=/run/user/{uid}", "/usr/bin/python3", "-I",
+            "/usr/libexec/appsbx-scope.py", "--scope", str(net_inode),
+            *map(str, limits), *command]
+
+
 def _pdeathsig() -> None:
     """Arrange cleanup if the privileged helper's invoking process dies."""
     try:
@@ -495,6 +518,8 @@ def run(args: argparse.Namespace) -> int:
 
     _check_bwrap_command(args.command)
     exec_uid, exec_gid = _bwrap_ids(args.command)
+    if args.limits is not None:
+        _check_scope_owner(exec_uid, exec_gid)
     created = False
     nft_path: Path | None = None
     docker_user_rules = False
@@ -565,7 +590,13 @@ def run(args: argparse.Namespace) -> int:
         # change real/effective IDs and clear supplementary groups. Doing the
         # group transition after nsenter's --setuid/--setgid would make
         # setpriv non-root and causes EPERM on setgroups(2).
-        child_command = _child_command(names.netns, exec_uid, exec_gid, args.command)
+        payload = args.command
+        if args.limits is not None:
+            # Only the unprivileged workload enters the user scope. The
+            # parent retains its cleanup budget even after a workload OOM.
+            payload = _scope_payload(payload, args.limits, exec_uid,
+                                     os.stat("/run/netns/" + names.netns).st_ino)
+        child_command = _child_command(names.netns, exec_uid, exec_gid, payload)
         child = subprocess.Popen(child_command, text=True)
         return child.wait()
     finally:
@@ -599,6 +630,7 @@ def parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--interface", required=True)
     run_parser.add_argument("--gateway")
     run_parser.add_argument("--dns", action="append", default=[])
+    run_parser.add_argument("--limits", nargs=3, type=int)
     run_parser.add_argument("--ipv6", action="store_true")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     run_parser.set_defaults(func=run)

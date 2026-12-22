@@ -39,3 +39,20 @@ class LauncherSettingsGuiTests(unittest.TestCase):
                 self.assertTrue(window.prepare_game_button.isHidden())
                 self.assertTrue(window.update_game_button.isHidden())
                 window.close()
+
+    def test_graphics_choice_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (mock.patch.object(gui, "GUI_STATE", root / "gui-instances"),
+                  mock.patch("appsbx.gui.state_root", return_value=root / "state"),
+                  mock.patch("appsbx.gui.detect_hardware_gpu", side_effect=gui.GpuError("no device"))):
+                window = gui.MainWindow()
+                self.assertIn("unavailable", window.gpu_stat.text())
+                self.assertEqual(window.controller.gpu_mode, "hardware")
+                window.graphics.setCurrentIndex(1)
+                self.assertEqual(window.controller.gpu_mode, "software")
+                window._glx_finished(1, gui.QProcess.ExitStatus.NormalExit)
+                self.assertEqual(window.gpu_stat.text(), "GLX not verified")
+                window._glx_finished(0, gui.QProcess.ExitStatus.NormalExit)
+                self.assertEqual(window.gpu_stat.text(), "GLX verified")
+                window.close()

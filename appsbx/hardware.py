@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import secrets
-from typing import Any
+from typing import Any, get_type_hints
 
 
 HARDWARE_CLASSES = ("laptop", "desktop", "gaming-desktop", "workstation", "random")
@@ -104,7 +104,7 @@ class CatalogConfiguration:
 
 def _require(raw: dict[str, Any], key: str, type_: type) -> Any:
     value = raw.get(key)
-    if not isinstance(value, type_):
+    if type(value) is not type_ or (type_ in (str, list) and not value):
         raise ValueError(f"hardware catalog entry is missing valid {key}")
     return value
 
@@ -115,7 +115,8 @@ def load_catalog(path: Path = CATALOG_PATH) -> tuple[CatalogConfiguration, ...]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"cannot load hardware catalog: {path}") from exc
-    if raw.get("schema_version") != CATALOG_SCHEMA_VERSION:
+    if (not isinstance(raw, dict) or type(raw.get("schema_version")) is not int
+            or raw["schema_version"] != CATALOG_SCHEMA_VERSION):
         raise RuntimeError("unsupported hardware catalog schema")
     templates = raw.get("templates")
     if not isinstance(templates, list) or not templates:
@@ -163,7 +164,7 @@ def load_catalog(path: Path = CATALOG_PATH) -> tuple[CatalogConfiguration, ...]:
             "network_adapter": _require(template, "nic", str),
             "evidence_url": _require(template, "source", str),
         }
-        if fixed["logical_cpus"] < fixed["physical_cores"]:
+        if not 1 <= fixed["physical_cores"] <= fixed["logical_cpus"]:
             raise RuntimeError(f"inconsistent CPU topology in {identifier}")
         for ram_mb in ram_options:
             for disk_model, disk_size_mb in disks:
@@ -211,7 +212,13 @@ def _hostname(hardware_class: str) -> str:
     return f"{'LAPTOP' if hardware_class == 'laptop' else 'DESKTOP'}-{_token(7)}"
 
 
+_PROFILE_TYPES = get_type_hints(HardwareProfile)
+
+
 def validate_hardware(profile: HardwareProfile) -> None:
+    for field, expected in _PROFILE_TYPES.items():
+        if type(getattr(profile, field)) is not expected:
+            raise ValueError(f"invalid hardware field type: {field}")
     if profile.catalog_schema_version != CATALOG_SCHEMA_VERSION:
         raise ValueError("unsupported hardware profile catalog schema")
     if profile.hardware_class not in HARDWARE_CLASSES[:-1]:
