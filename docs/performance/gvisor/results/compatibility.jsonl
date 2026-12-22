@@ -1,0 +1,7 @@
+{"test": "first", "platform": "systrap", "dev_bind": false, "status": 0, "stdout": "PASS uid gid device exclusions read-only app loopback-only threads fork proc signal wait private owner", "stderr": ""}
+{"test": "second", "platform": "systrap", "dev_bind": false, "status": 0, "stdout": "PASS uid gid device exclusions read-only app loopback-only threads fork proc signal wait private owner", "stderr": ""}
+{"test": "first", "platform": "systrap", "dev_bind": false, "status": 0, "stdout": "PASS uid gid device exclusions read-only app loopback-only threads fork proc signal wait private owner", "stderr": ""}
+{"test": "second", "platform": "systrap", "dev_bind": false, "status": 0, "stdout": "PASS uid gid device exclusions read-only app loopback-only threads fork proc signal wait private owner", "stderr": ""}
+{"test": "kvm-control", "platform": "kvm", "dev_bind": false, "status": 0, "stdout": "PASS uid gid device exclusions read-only app loopback-only threads fork proc signal wait private owner", "stderr": ""}
+{"test": "graphics", "platform": "systrap", "dev_bind": true, "status": 128, "stdout": "", "stderr": "bwrap: bwrap: Unknown option: --dev-bind"}
+{"test": "graphics", "platform": "systrap", "dev_bind": false, "status": 20, "stdout": "WORK_READY\nPHASE context", "stderr": ""}

@@ -75,7 +75,22 @@ def check_processes(root: Path) -> None:
         ps aux > "$HOME/aux"
         ps -ef > "$HOME/full"
         ps -eww -o pid=,ppid=,comm=,args= > "$HOME/listing"
+        ps > "$HOME/default-ps"
+        ps -eL -o pid=,lwp=,comm= > "$HOME/threads"
         kill -0 "$child"
+        for dir in /proc/[0-9]*; do
+            printf '%s\\n' "${dir##*/}"
+        done > "$HOME/proc-pids"
+        for item in self "$child"; do
+            while read -r key value rest; do
+                case "$key" in
+                    Pid:|PPid:) printf '%s %s\\n' "$key" "$value" ;;
+                esac
+            done < "/proc/$item/status" > "$HOME/status-$item"
+        done
+        for tool in top pgrep pidof; do
+            command -v "$tool" || :
+        done > "$HOME/optional-tools"
     """]
     bundle = prepare_runtime_bundle(app, command, identity.state_dir)
     plan = prepare_plan(profile, identity, app, command, "stub", bundle)
@@ -91,14 +106,25 @@ def check_processes(root: Path) -> None:
                 visible = {line.split()[1] for line in output.splitlines()[1:] if line.strip()}
                 if marker in output or not {"1", parent, child} <= visible:
                     raise RuntimeError(f"unexpected ps {filename} output")
+            proc_ids = set((identity.home_dir / "proc-pids").read_text().split())
+            if not {"1", parent, child} <= proc_ids:
+                raise RuntimeError("unexpected process membership in disposable guest")
+            for item, expected in (("self", parent), (child, child)):
+                status = dict(line.split() for line in
+                              (identity.home_dir / f"status-{item}").read_text().splitlines())
+                if status.get("Pid:") != expected or (item == child and status.get("PPid:") != parent):
+                    raise RuntimeError("unexpected procfs parentage")
+            threads = (identity.home_dir / "threads").read_text()
+            if not proc_ids <= {line.split()[0] for line in threads.splitlines()}:
+                raise RuntimeError("missing expected guest thread")
             rows = {pid: (ppid, name) for pid, ppid, name, *_ in
                     (line.split(None, 3) for line in listing.splitlines())}
-            if (marker in listing or parent not in rows or "1" not in rows
+            if (marker in listing or not proc_ids <= rows.keys() or parent not in rows or "1" not in rows
                     or rows.get(child) != (parent, "sleep") or (parent, "ps") not in rows.values()):
                 raise RuntimeError("unexpected process visibility or parentage")
         finally:
             host.terminate()
-    print("PASS guest ps sees PID 1, target, child and ps. Host control excluded.")
+    print("PASS guest ps, threads, procfs and child membership. Host control excluded.")
 
 
 def workload_size(hw: HardwareProfile) -> tuple[int, int, int]:

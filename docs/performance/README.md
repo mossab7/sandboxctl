@@ -43,3 +43,9 @@ The [headless](namespace-headless.jsonl) and [graphics](namespace-graphics.jsonl
 |8|221 / 662|349 / 726|2.73|1077|
 
 Warm startup was slower than in the previous campaign. A separate alternating launch test of /bin/true with prebuilt bundles measured medians of 46.51 ms without the two process utilities and 45.04 ms with them over 24 launches apiece. That comparison did not explain the difference between campaigns. No causal attribution or new native performance ratio is justified. These short runs provide no long-session capacity guarantee.
+
+## Profile-controlled startup investigation
+
+The earlier campaigns generated random profiles and did not record their CPU counts. Replaying 12 shuffled rounds per catalog width after one warmup with the same /bin/true payload yielded median total launch-to-exit times of 53.10, 53.89, 64.26, 85.42 and 107.62 ms for 8, 12, 16, 20 and 32 logical CPUs respectively. The corresponding read-only bind counts were 74, 86, 98, 110 and 146. This is evidence of a variable setup cost. It does not isolate the effect of every mount or establish why two historical single launches differed by 116 ms. The short command includes teardown, unlike time to WORK_READY. Run `python3 scripts/measure-startup.py` for the [matrix](startup-matrix.jsonl).
+
+The [fixed-profile run](fixed/README.md) uses matching binaries per workload and fixes the namespace benchmark to an eight-CPU catalog item. Reproduce with the commands above, repeating both graphics and headless for native, then use `python3 docs/performance/fixed/report.py` with the four JSONL files in its directory. The new workload also times verified file I/O. The [independent gVisor comparison](gvisor/README.md) uses earlier matched binaries and a different measurement window.

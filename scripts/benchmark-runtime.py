@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,7 +29,13 @@ def namespace(project, folder, app, name, render, store=None):
     from appsbx.runtime import prepare_plan
 
     profile = load_profile(project / "profiles/example.toml")
-    identity = ensure_identity(profile, folder)
+    from appsbx.hardware import CATALOG
+    # Fix the benchmark input. Do not vary the mount count between guests.
+    item = next(x for x in CATALOG if x.logical_cpus == 8)
+    with patch("appsbx.hardware.CATALOG", (item,)):
+        identity = ensure_identity(profile, folder)
+    if identity.cpu_count != 8:
+        raise RuntimeError("unexpected benchmark profile")
     gpu = detect_hardware_gpu() if render else None
     if gpu and gpu.render_node != render:
         raise ValueError("different physical render node selected")
@@ -91,7 +98,7 @@ def measure(job, barrier, first, meter):
         raise RuntimeError("implausible CPU charge")
     return dict(instance=name, phases=phases, steady_rate=steady, ready_ms=ready * 1000, elapsed_s=finish-start,
                 begin=start, end=finish, host_cpu_s=float(cpu)/1e6, peak_scope_mib=int(peak)/1048576,
-                compute_ms=float(result[4])*1000,
+                compute_ms=float(result[4])*1000, io_ms=float(result[6])*1000,
                 fps=240/float(result[5]) if float(result[5]) else None)
 
 
@@ -118,7 +125,7 @@ def campaign(args, root, out):
     subprocess.run([*cc, PROJECT / "native/lifecycle.c", *flags, "-o", app / "work"], check=True)
     digest = hashlib.sha256((app / "work").read_bytes()).hexdigest()
     print(json.dumps(dict(kernel=platform.release(), graphics=bool(args.render), sha256=digest,
-                          seconds=args.seconds, backend=args.backend)), file=out, flush=True)
+                          seconds=args.seconds, profile_cpus=8 if args.backend=="namespace" else None, backend=args.backend)), file=out, flush=True)
     for width in args.widths:
         # Keep capacity for the desktop and other users. Never claim a skipped sample.
         budget = 128

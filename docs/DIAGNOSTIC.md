@@ -72,3 +72,7 @@ python3 scripts/check-vm.py kvm --render-node /dev/dri/renderD128 --boot 6.1.0-5
 ```
 
 Use an accessible render node and an installed kernel release for the last two examples as applicable. Without --boot the script checks paused device initialization only. The boot pilot is specific to Debian amd64 with uncompressed virtio kernel modules, /usr/sbin/modprobe, cpio, a static C toolchain, Mesa virgl support and the graphics development files above. It assembles a temporary initramfs from trusted system components, launches a diskless offline guest and checks serial output for successful pixel readback. It needs several hundred MiB of temporary space. No host modules are loaded. See [capabilities and limitations](HARDWARE-CAPABILITIES.md).
+
+See [process visibility and explicit simulation](PROCESS-ENVIRONMENT.md) for guest observations and fixture examples.
+
+See the [system fixture and guest observations](SYSTEM-FIXTURE.md) for service, hardware and resource modeling.

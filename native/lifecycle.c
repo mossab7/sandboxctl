@@ -126,10 +126,12 @@ int main(int argc, char **argv) {
     unsigned char *data = malloc(32u << 20);
     if (!data) return 8;
     for (size_t i = 0; i < (32u << 20); i++) data[i] = (unsigned char)(x + i);
+    double io_start = now();
     f = open("sample", O_CREAT | O_TRUNC | O_NOFOLLOW | O_RDWR, 0600);
     if (f < 0 || write(f, data, 4194304) != 4194304 || fsync(f) ||
         pread(f, data + 4194304, 4194304, 0) != 4194304 ||
         memcmp(data, data + 4194304, 4194304) || close(f)) return 9;
+    double io_seconds = now() - io_start;
     free(data);
     double graphics = 0;
 #ifdef GRAPHICS
@@ -156,7 +158,7 @@ int main(int argc, char **argv) {
         printf("STEADY %u %.9f\n", iterations, now() - start);
     }
 #endif
-    printf("WORK_RESULT %s %d %016llx %.9f %.9f\n", tag, fresh,
-           (unsigned long long)x, cpu, graphics);
+    printf("WORK_RESULT %s %d %016llx %.9f %.9f %.9f\n", tag, fresh,
+           (unsigned long long)x, cpu, graphics, io_seconds);
     return 0;
 }

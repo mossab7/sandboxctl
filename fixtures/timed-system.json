@@ -1,0 +1,13 @@
+{
+  "system": {"name":"lab-one","os":"linux-test","release":"v2"},
+  "hardware": {"cpu":"lab-cpu","cores":2,"memory_mib":256,"disk_mib":1024,"gpu":"none"},
+  "disk_used_mib":128,
+  "groups":[
+    {"name":"root","rss_mib":8},
+    {"name":"queue","parent":"root","start_ms":100,"end_ms":3000,"rss_mib":16},
+    {"name":"worker","parent":"queue","start_ms":500,"end_ms":2500,"count":2,
+     "rss_mib":32,"cpu_ms_per_s":250,
+     "changes":[{"at_ms":1500,"threads":2,"rss_mib":64,"cpu_ms_per_s":750}]}
+  ],
+  "services":{"dispatcher":"queue","pool":{"group":"worker","requires":["dispatcher"]}}
+}
