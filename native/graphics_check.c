@@ -22,7 +22,7 @@ static int pixels(void) {
     return 0;
 }
 
-static int glx_check(void) {
+static int glx_check(int software) {
     Display *d = XOpenDisplay(NULL);
     if (!d) return 10;
     int attributes[] = {GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT, GLX_RENDER_TYPE,
@@ -40,7 +40,7 @@ static int glx_check(void) {
             (const GLubyte *)"glXQueryCurrentRendererIntegerMESA");
     unsigned accelerated = 0;
     if (!glXIsDirect(d, ctx) || !query ||
-        !query(GLX_RENDERER_ACCELERATED_MESA, &accelerated) || !accelerated) return 14;
+        !query(GLX_RENDERER_ACCELERATED_MESA, &accelerated) || !!accelerated == software) return 14;
     return pixels();
 }
 
@@ -81,8 +81,10 @@ static int egl_check(const char *path, int es) {
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     alarm(20);
-    int result = !strcmp(argv[1], "glx") ? glx_check() : egl_check(argv[2], !strcmp(argv[1], "gles"));
+    int software = !strcmp(argv[1], "xvfb-glx");
+    int result = software || !strcmp(argv[1], "glx") ? glx_check(software)
+                                                       : egl_check(argv[2], !strcmp(argv[1], "gles"));
     if (result) fprintf(stderr, "%s graphics check failed at stage %d\n", argv[1], result);
-    else printf("PASS %s hardware context and two pixel readbacks\n", argv[1]);
+    else printf("PASS %s %s context and two pixel readbacks\n", argv[1], software ? "software" : "hardware");
     return result;
 }

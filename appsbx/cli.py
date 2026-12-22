@@ -195,14 +195,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         "network_mode": plan.mode,
         "egress": plan.egress,
         "interface": definition.interface if definition is not None else None,
-        "gpu_mode": args.gpu_mode,
+        "gpu_mode": "software-glx" if args.software_glx else args.gpu_mode,
     }
     command = list(args.command)
     if command and command[0] == "--":
         command.pop(0)
     if not command:
         raise ProfileError("run requires -- followed by an application command")
-    if args.display == "egl":
+    if args.software_glx:
+        if args.mode != "stub" or args.display != "xvfb" or args.gpu_mode == "hardware":
+            raise ProfileError("--software-glx requires offline Xvfb without hardware graphics")
+    elif args.display == "egl":
         if args.mode != "stub" or args.gpu_mode != "hardware":
             raise ProfileError("--display egl requires --mode stub and --gpu-mode hardware")
     else:
@@ -237,7 +240,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             raise ProfileError(str(exc)) from exc
     url_broker = args.url_broker
     if url_broker == "auto":
-        url_broker = "browser" if display_backend == "xvfb" else "off"
+        url_broker = "browser" if display_backend == "xvfb" and not args.software_glx else "off"
     if url_broker == "browser" and display_backend not in {"xvfb", "host"}:
         raise ProfileError("--url-broker browser requires --display host, xvfb, or xvfb-vnc")
     application_store = ApplicationStore(STATE)
@@ -269,6 +272,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         app_root, command, identity.state_dir, display_backend,
         resources["declared"]["disk_mib"], url_broker == "browser",
         gpu_info, args.trace_hardware, artifact_store=STATE / ".runtime-objects",
+        software_glx=args.software_glx,
     )
     payload_command = command
     if args.trace_hardware:
@@ -450,6 +454,8 @@ def parser() -> argparse.ArgumentParser:
         "--gpu-mode", choices=["auto", "software", "hardware"], default="auto",
         help="Electron rendering mode; hardware exposes only one DRM render node",
     )
+    run.add_argument("--software-glx", action="store_true",
+                     help="stage Mesa software GLX for a native offline Xvfb app without Electron flags")
     run.add_argument("--home-max-mib", type=int,
                      help="require a separate private home filesystem at or below this size")
     add_limits(run)

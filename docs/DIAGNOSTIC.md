@@ -76,3 +76,9 @@ Use an accessible render node and an installed kernel release for the last two e
 See [process visibility and explicit simulation](PROCESS-ENVIRONMENT.md) for guest observations and fixture examples.
 
 See the [system fixture and guest observations](SYSTEM-FIXTURE.md) for service, hardware and resource modeling.
+
+## Private software GLX
+
+Run `python3 -m appsbx.diagnostic --graphics xvfb-glx` for an offline Mesa software context on a private Xvfb screen. This checks direct rendering, verifies that the renderer reports software operation and reads back two colors. It needs Xvfb, Mesa swrast, GLX and the existing graphics probe build dependencies. It does not need a render node or a host display.
+
+For a native X11 client in a supported AppDir, use `--mode stub --display xvfb --software-glx` on `sandboxctl run`. This option preserves the supplied client arguments, omits Electron-specific flags and leaves automatic browser staging off. A separate bundle key keeps the software driver out of strict hardware bundles. The option is incompatible with hardware mode, host displays, VNC and real networking. Xvfb is an offscreen display. The ordinary software option for Electron remains available separately.

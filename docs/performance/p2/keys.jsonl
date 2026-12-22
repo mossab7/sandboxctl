@@ -1,0 +1,4 @@
+{"mib": 1, "method": "original", "median_ms": 4.072614501637872, "peak_traced_bytes": 1053114}
+{"mib": 1, "method": "_bundle_key", "median_ms": 4.17221099633025, "peak_traced_bytes": 267377}
+{"mib": 64, "method": "original", "median_ms": 257.10402850018, "peak_traced_bytes": 67113402}
+{"mib": 64, "method": "_bundle_key", "median_ms": 247.73319849919062, "peak_traced_bytes": 267377}

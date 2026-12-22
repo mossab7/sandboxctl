@@ -167,9 +167,10 @@ def check_workload(root: Path, hardware: HardwareProfile | None, limits: Limits 
 def check_graphics(root: Path, hardware: HardwareProfile | None, backend: str) -> None:
     project = Path(__file__).resolve().parents[1]
     profile = load_profile(project / "profiles/example.toml")
-    gpu = detect_hardware_gpu()
+    software = backend == "xvfb-glx"
+    gpu = None if software else detect_hardware_gpu()
     display = detect_host_display() if backend == "glx" else None
-    mode = "host" if display else "egl"
+    mode = "xvfb" if software else "host" if display else "egl"
     app = root / "app"
     app.mkdir()
     subprocess.run(["cc", "-O2", "-Wall", "-Wextra", str(project / "native/graphics_check.c"),
@@ -179,14 +180,21 @@ def check_graphics(root: Path, hardware: HardwareProfile | None, backend: str) -
     state.mkdir(mode=0o700)
     identity = _new_identity(profile, state, hardware)
     _materialize_generated_identity(identity, profile)
-    command = ["/opt/app/graphics", backend, str(gpu.render_node)]
+    command = ["/opt/app/graphics", backend, str(gpu.render_node) if gpu else "none"]
     bundle = prepare_runtime_bundle(app, command, state, mode, identity.hardware.disk_size_mb,
-                                    gpu_info=gpu)
-    plan = prepare_plan(profile, identity, app, command, "stub", bundle, mode,
-                        host_display=display, gpu_mode="hardware", gpu_info=gpu)
-    status = execute(plan)
-    if status:
-        raise RuntimeError(f"{backend} hardware verification failed ({status})")
+                                    gpu_info=gpu, software_glx=software)
+    private = create_private_display(state) if software else None
+    try:
+        plan = prepare_plan(profile, identity, app, command, "stub", bundle, mode,
+                            host_display=display, gpu_mode="software" if software else "hardware",
+                            gpu_info=gpu, display_socket_dir=private.x11_dir if private else None,
+                            display_number=private.display_number if private else 99)
+        status = execute(plan)
+        if status:
+            raise RuntimeError(f"{backend} graphics verification failed ({status})")
+    finally:
+        if private:
+            remove_private_display(private, state)
 
 
 def main(argv=None) -> int:
@@ -195,8 +203,8 @@ def main(argv=None) -> int:
     parser.add_argument("--processes", action="store_true", help="verify PID namespace using ps")
     parser.add_argument("--isolation", action="store_true", help="launch two disposable stub guests")
     parser.add_argument("--workload", action="store_true", help="run a bounded guest workload with Xvfb")
-    parser.add_argument("--graphics", choices=("glx", "egl", "gles"),
-                        help="test one render node, with host display access only for GLX")
+    parser.add_argument("--graphics", choices=("glx", "egl", "gles", "xvfb-glx"),
+                        help="test hardware or private software GLX, host display only for glx")
     add_limits(parser)
     args = parser.parse_args(argv)
     print(f"PASS catalog loaded ({len(CATALOG)} configurations)", flush=True)

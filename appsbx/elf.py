@@ -103,6 +103,16 @@ def _within(path: Path, root: Path) -> bool:
         return False
 
 
+def _bundle_key(path: Path) -> str:
+    """Preserve the existing content key with bounded peak allocation."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        buf = memoryview(bytearray(256 * 1024))
+        while size := stream.readinto(buf):
+            digest.update(buf[:size])
+    return digest.hexdigest()[:20]
+
+
 def _read_cstring(data: bytes, offset: int) -> str:
     if offset < 0 or offset >= len(data):
         raise ELFError("ELF string-table offset is invalid")
@@ -522,7 +532,7 @@ def prepare_vnc_bundle(state_dir: Path) -> VNCBundle:
     binary with access to the host filesystem or network.
     """
     server = _vnc_server_executable()
-    digest = hashlib.sha256(server.read_bytes()).hexdigest()[:20]
+    digest = _bundle_key(server)
     bundle_root = state_dir / f"vnc-runtime-v{VNC_BUNDLE_VERSION}-{digest}"
     manifest = bundle_root / "manifest.json"
     server_relative = server.absolute().relative_to("/")
@@ -582,14 +592,15 @@ def prepare_vnc_bundle(state_dir: Path) -> VNCBundle:
 
 def _find_system_library(name: str) -> Path | None:
     """Find one named library below the fixed system library roots."""
-    candidates: list[Path] = []
-    for root in SYSTEM_LIBRARY_ROOTS:
-        candidates.append(root / name)
-        try:
-            candidates.extend(root.glob(f"*/{name}"))
-        except OSError:
-            continue
-    for candidate in candidates:
+    def candidates():
+        for root in SYSTEM_LIBRARY_ROOTS:
+            yield root / name
+            try:
+                yield from root.glob(f"*/{name}")
+            except OSError:
+                continue
+
+    for candidate in candidates():
         try:
             resolved = candidate.resolve(strict=True)
         except OSError:
@@ -819,11 +830,13 @@ def prepare_runtime_bundle(
     gpu_info: GpuInfo | None = None,
     trace_hardware: bool = False,
     shared_game_root: Path | None = None,
-    *, artifact_store: Path | None = None,
+    *, artifact_store: Path | None = None, software_glx: bool = False,
 ) -> RuntimeBundle:
     """Stage the executable closure and private compatibility helpers."""
     if display_backend not in {"none", "xvfb", "host", "egl"}:
         raise ELFError("display backend must be none, xvfb, host or egl")
+    if software_glx and (display_backend != "xvfb" or gpu_info is not None):
+        raise ELFError("software GLX requires private Xvfb without a GPU")
     _validate_url_broker_display(display_backend, url_broker)
     if display_backend == "egl" and gpu_info is None:
         raise ELFError("offscreen EGL requires a render node")
@@ -843,8 +856,10 @@ def prepare_runtime_bundle(
     if display_backend == "xvfb" and display_executable is None:
         raise ELFError("display backend xvfb requested, but /usr/bin/Xvfb is not installed")
     browser_executable = _private_browser_source() if url_broker else None
-    key = hashlib.sha256(entrypoint.read_bytes()).hexdigest()[:20]
+    key = _bundle_key(entrypoint)
     display_key = "nodisplay" if display_backend == "none" else display_backend
+    if software_glx:
+        display_key += "-swrast"
     gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
     broker_key = "browser" if browser_executable is not None else "nobrowser"
     trace_key = "trace" if trace_hardware else "notrace"
@@ -1025,6 +1040,13 @@ def prepare_runtime_bundle(
                     raise ELFError(f"required display library is unavailable: {library_name}")
                 _stage_host_path(library, temporary, staged, store=store)
                 queue.append(library)
+            if software_glx:
+                renderer = _find_system_library("dri/swrast_dri.so")
+                if renderer is None:
+                    raise ELFError("private software GLX requires the Mesa swrast driver")
+                renderer = renderer.resolve(strict=True)  # Mesa looks under /usr/lib on merged-usr.
+                _stage_host_path(renderer, temporary, staged, store=store)
+                queue.append(renderer)
             if gpu_info is not None:
                 # Xwayland's GLX path may request the legacy Intel DRI name
                 # even when EGL/Mesa maps i915 to iris. Keep the alias in the

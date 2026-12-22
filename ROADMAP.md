@@ -10,8 +10,8 @@ Goal: lightweight, configurable per-application isolation and explicit operating
 |P0 runtime evaluation|Measured, keep separate|Rootless runsc, matched binaries|Isolated sibling evaluation, private homes, loopback-only compatibility checks|Measure headless, graphics, resource use and scaling with unchanged boundaries|Both runsc platforms passed headless widths 1/2/4/8, ~65 MiB peak at one instance|Hardware flag rejected. Software reached 612 vs 747 native FPS. No integration.|
 |P0 reproducible baseline|Measured|Lifecycle runner and meter|Fixed catalog benchmark, explicit 4 MiB I/O phase and shuffled startup matrix|Cold/warm, steady CPU, graphics, RAM, filesystem and concurrency 1/2/4/8. Explain launch variability|8 vs 32 logical CPU profile medians 53 vs 108 ms through exit|Original runs lacked profile records. Exact attribution remains open.|
 |P1 instance integration|Complete for offline fixture tests|P0 virtual lifecycle|Per-launch, read-only snapshot with automatic cleanup and separate application opt-in|Independent opt-in profiles, consistent time, real ps and procfs unchanged|Two profiles passed. Median paired cost +3.03 ms, maximum +21.12 ms. 16,112 traced bytes. Idle controller 0.0035%|Total memory and large-profile overhead unverified|
-|P2 initialization and storage|Queued|P0 baseline|Existing immutable dependency cache|Demonstrate lower cost without mutable sharing|Prior two desktop bundles 337.55 MiB|Measure redundant setup|
-|P2 graphics|Open|Host driver support|EGL and GLES passed previously|Hardware context and pixel verification with render-only policy|Prior GLX failed at context creation|No card-node expansion|
+|P2 initialization and storage|Implemented|P0 baseline|Bounded key hashing, lazy system library lookup, existing immutable store retained|Demonstrate lower cost without mutable sharing|64 MiB key peak 67,113,402 → 267,377 bytes|No general launch speed claim|
+|P2 graphics|Partial|Host driver support|Private software GLX now opt-in. EGL and GLES passed again|Hardware context and pixel verification with render-only policy|Fresh and warm Xvfb software readback passed. Host GLX stage 12 failure persists|No card-node expansion|
 |P3 isolation and reliability|Queued|P0 and P1|Private state tests exist|Negative mount, process, network and device tests, forced exits, cleanup, sustained parallel workloads|Prior 163 tests passed|Repeat on current revision|
 
 Proposed gates are at least 97% native CPU and 95% native graphics throughput, at most 5 MiB additional simulation memory, 20 ms additional startup and 0.5% idle CPU per instance. No per-entry OS processes. Record measured scope and unknowns. An unsupported interface or an incomplete run cannot count as a pass.
@@ -22,8 +22,14 @@ Proposed gates are at least 97% native CPU and 95% native graphics throughput, a
 
 P0 gate check: CPU passed all four fixed-profile widths. EGL reached 93.3% at two jobs, below 95%. Other EGL widths met the target in this run. Single batches do not establish sustained guarantees.
 
-## Stop point after P1
+## Historical P1 checkpoint
 
-Paused at user request. P0 was published as 714c5bc. P1 closes with the [offline guest tests and limitations](docs/SYSTEM-FIXTURE.md#p1-offline-guest-integration). No P2 or P3 work is authorized to start until the user resumes. Preserve the independent experimental directory and the MicroVM repository. AppSBX has no required dependency on either project.
+Paused at user request. P0 was published as 714c5bc. P1 closes with the [offline guest tests and limitations](docs/SYSTEM-FIXTURE.md#p1-offline-guest-integration). The user subsequently resumed development. Preserve the independent experimental directory and the MicroVM repository. AppSBX has no required dependency on either project.
 
 Final P1 regression run on 2026-12-22: 170 tests passed in 65.073 seconds.
+
+## P2 milestone
+
+[Measurements and limitations](docs/performance/p2/README.md). No relaxation of host device access. Accelerated desktop GLX remains unresolved.
+
+P2 regression suite passed 174 tests in 63.897 seconds.
