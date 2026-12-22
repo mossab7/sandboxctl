@@ -11,6 +11,8 @@ import stat
 import subprocess
 from typing import Sequence
 
+from .app_store import _directory, _regular
+from .display import PrivateDisplay, validate_private_display
 from .elf import RuntimeBundle, VNCBundle
 from .host_display import HostDisplay
 from .gpu import GpuInfo
@@ -196,15 +198,13 @@ def prepare_plan(
             runtime_bundle.display_script.resolve().relative_to(runtime_bundle.root.resolve())
         except ValueError as exc:
             raise ValueError("xvfb helper must be inside the private runtime bundle") from exc
+    socket_dir = None
     if display_socket_dir is not None:
-        try:
-            socket_dir = display_socket_dir.resolve(strict=True)
-        except OSError as exc:
-            raise ValueError("private X11 socket directory is missing") from exc
-        if not socket_dir.is_dir() or socket_dir.is_symlink():
-            raise ValueError("private X11 socket directory is invalid")
-    else:
-        socket_dir = None
+        if display_backend != "xvfb":
+            raise ValueError("private display sockets require Xvfb")
+        validate_private_display(PrivateDisplay(display_socket_dir.parent, display_socket_dir,
+                                                display_number), identity.state_dir)
+        socket_dir = display_socket_dir.absolute()
 
     argv = [
         "bwrap", "--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid",
@@ -340,20 +340,23 @@ def prepare_plan(
         ]
     if shared_game_root is not None:
         try:
-            shared_game_root = shared_game_root.resolve(strict=True)
-            if (shared_game_root.is_symlink() or not shared_game_root.is_dir()
-                    or shared_game_root.stat().st_mode & 0o022
-                    or not (shared_game_root / "manifest.json").is_file()
-                    or not (shared_game_root / "dofus1electron").is_file()):
-                raise ValueError
+            shared_game_root = shared_game_root.absolute()
+            with _directory(shared_game_root) as fd:
+                if os.fstat(fd).st_mode & 0o022:
+                    raise ValueError
+            for leaf in ("manifest.json", "dofus1electron"):
+                with _regular(shared_game_root / leaf):
+                    pass
         except (OSError, ValueError) as exc:
             raise ValueError("shared game payload is invalid") from exc
         # The nested mount hides only this realm's empty/private game path.
         # Its parent remains in the private home, so account data and launcher
         # settings cannot cross between realms.
         game_parent = profile_home / ".config" / "Ankama"
-        game_parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(game_parent, 0o700)
+        with _directory(game_parent, create=True) as parent:
+            os.fchmod(parent, 0o700)
+        with _directory(game_parent / "Retro", create=True):
+            pass
         separator = argv.index("--")
         argv[separator:separator] = ["--ro-bind", str(shared_game_root), "/home/appsbx/.config/Ankama/Retro"]
     if display_backend == "xvfb":
@@ -447,13 +450,9 @@ def build_vnc_bridge_command(
         raise ValueError("VNC runtime bundle is incomplete")
     if not 100 <= display_number <= 64_099:
         raise ValueError("private X display number is invalid")
-    try:
-        socket_dir = x11_socket_dir.resolve(strict=True)
-        socket_dir.relative_to(x11_socket_dir.parent.resolve(strict=True))
-    except (OSError, ValueError) as exc:
-        raise ValueError("private X11 socket directory is invalid") from exc
-    if not socket_dir.is_dir() or socket_dir.is_symlink():
-        raise ValueError("private X11 socket directory is invalid")
+    socket_dir = x11_socket_dir.absolute()
+    validate_private_display(PrivateDisplay(socket_dir.parent, socket_dir, display_number),
+                             socket_dir.parent.parent.parent)
     try:
         server_path = "/" + str(bundle.server.resolve().relative_to(bundle.root.resolve()))
     except ValueError as exc:

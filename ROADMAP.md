@@ -12,7 +12,7 @@ Goal: lightweight, configurable per-application isolation and explicit operating
 |P1 instance integration|Complete for offline fixture tests|P0 virtual lifecycle|Per-launch, read-only snapshot with automatic cleanup and separate application opt-in|Independent opt-in profiles, consistent time, real ps and procfs unchanged|Two profiles passed. Median paired cost +3.03 ms, maximum +21.12 ms. 16,112 traced bytes. Idle controller 0.0035%|Total memory and large-profile overhead unverified|
 |P2 initialization and storage|Implemented|P0 baseline|Bounded key hashing, lazy system library lookup, existing immutable store retained|Demonstrate lower cost without mutable sharing|64 MiB key peak 67,113,402 → 267,377 bytes|No general launch speed claim|
 |P2 graphics|Partial|Host driver support|Private software GLX now opt-in. EGL and GLES passed again|Hardware context and pixel verification with render-only policy|Fresh and warm Xvfb software readback passed. Host GLX stage 12 failure persists|No card-node expansion|
-|P3 isolation and reliability|Queued|P0 and P1|Private state tests exist|Negative mount, process, network and device tests, forced exits, cleanup, sustained parallel workloads|Prior 163 tests passed|Repeat on current revision|
+|P3 isolation and reliability|Offline checks completed|P0 and P1|Four directory handling failures fixed. Private guest probes and forced termination tests added|Negative mount, process, network and device tests, forced exits, cleanup, sustained parallel workloads|Eight jobs for 30 s, CPU 2.96 vs 2.84 native, EGL 972.55 vs 982 native per job|Live egress, long desktop soak and high startup variance remain open|
 
 Proposed gates are at least 97% native CPU and 95% native graphics throughput, at most 5 MiB additional simulation memory, 20 ms additional startup and 0.5% idle CPU per instance. No per-entry OS processes. Record measured scope and unknowns. An unsupported interface or an incomplete run cannot count as a pass.
 
@@ -33,3 +33,11 @@ Final P1 regression run on 2026-12-22: 170 tests passed in 65.073 seconds.
 [Measurements and limitations](docs/performance/p2/README.md). No relaxation of host device access. Accelerated desktop GLX remains unresolved.
 
 P2 regression suite passed 174 tests in 63.897 seconds.
+
+## P3 milestone
+
+P2 was published as 1fcd516. See the [P3 audit and sustained results](docs/performance/p3/README.md) for measurement conditions and scope. The tests now reject a mismatched profile display, linked display directories and unsafe game mount components. Temporary display cleanup validates the parent and session before deletion. In the two-guest teardown check, the first termination released the guest child's lock without interrupting the other guest.
+
+Remaining qualification work requires a supported hardware GLX setup, a dedicated live-egress test environment and repeated trials under controlled host load. Keep automatic hardware fallback disabled. Do not generalize short offline runs to production application workloads.
+
+P3 regression suite passed all 181 tests in 166.269 seconds. Development paused at the P3 checkpoint.

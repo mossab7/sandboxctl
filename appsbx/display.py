@@ -25,6 +25,8 @@ import threading
 import time
 from typing import Sequence
 
+from .app_store import _directory, _regular
+
 
 DISPLAY_MARKER = ".appsbx-private-x11"
 DISPLAY_MARKER_CONTENT = "appsbx private X11 socket directory\n"
@@ -60,8 +62,13 @@ class PrivateDisplay:
 def create_private_display(state_dir: Path) -> PrivateDisplay:
     """Create an owner-only directory which may contain one Xvfb socket."""
     displays_root = state_dir / "displays"
-    displays_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(displays_root, 0o700)
+    try:
+        with _directory(displays_root, create=True) as fd:
+            if os.fstat(fd).st_uid != os.getuid():
+                raise DisplayError("unexpected display directory owner")
+            os.fchmod(fd, 0o700)
+    except (ValueError, OSError) as exc:
+        raise DisplayError("unsafe display directory") from exc
     cleanup_orphaned_displays(state_dir)
     for _ in range(32):
         root = displays_root / f"run-{secrets.token_hex(16)}"
@@ -87,62 +94,55 @@ def create_private_display(state_dir: Path) -> PrivateDisplay:
     raise DisplayError("cannot allocate a private Xvfb display directory")
 
 
+def _session_path(display: PrivateDisplay, state_dir: Path) -> Path:
+    root = display.root.absolute()
+    if (root.parent != state_dir.absolute() / "displays" or not root.name.startswith("run-")
+            or display.x11_dir.absolute() != root / "x11"):
+        raise DisplayError("unexpected display session path")
+    return root
+
+
+def _private(info):
+    return info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def _marker(path):
+    with _regular(path) as stream:
+        return (_private(os.fstat(stream.fileno())) and
+                stream.read(len(DISPLAY_MARKER_CONTENT) + 1) == DISPLAY_MARKER_CONTENT.encode("ascii"))
+
+
 def validate_private_display(display: PrivateDisplay, state_dir: Path) -> None:
-    """Ensure a bind source is a directory created by this controller."""
+    """Reject aliases before resolving any part of a writable display mount."""
     try:
-        state_root = state_dir.resolve(strict=True)
-        displays_root = (state_root / "displays").resolve(strict=True)
-        root = display.root.resolve(strict=True)
-        x11_dir = display.x11_dir.resolve(strict=True)
-        root.relative_to(displays_root)
-        x11_dir.relative_to(root)
-        root_stat = root.stat(follow_symlinks=False)
-        directory_stat = x11_dir.stat(follow_symlinks=False)
-        marker = x11_dir / DISPLAY_MARKER
-        marker_stat = marker.stat(follow_symlinks=False)
-        content = marker.read_text(encoding="ascii")
-    except (OSError, UnicodeError, ValueError) as exc:
+        root = _session_path(display, state_dir)
+        for path in (root.parent, root, display.x11_dir):
+            with _directory(path) as fd:
+                if not _private(os.fstat(fd)):
+                    raise DisplayError("unsafe display permissions")
+        if not _marker(root / SESSION_MARKER) or not _marker(display.x11_dir / DISPLAY_MARKER):
+            raise DisplayError("invalid private display marker")
+    except (OSError, ValueError) as exc:
         raise DisplayError("private X11 socket directory is unavailable") from exc
-    if (
-        not stat.S_ISDIR(root_stat.st_mode)
-        or not stat.S_ISDIR(directory_stat.st_mode)
-        or not stat.S_ISREG(marker_stat.st_mode)
-        or root_stat.st_mode & 0o077
-        or directory_stat.st_mode & 0o077
-        or marker_stat.st_mode & 0o077
-        or content != DISPLAY_MARKER_CONTENT
-    ):
-        raise DisplayError("private X11 socket directory has unsafe permissions")
     if not 100 <= display.display_number <= 64_099:
         raise DisplayError("private X display number is invalid")
 
 
 def remove_private_display(display: PrivateDisplay, state_dir: Path) -> None:
-    """Remove only a validated per-run display directory."""
+    """Only delete marked sessions below a pinned, private parent directory."""
     try:
-        state_root = state_dir.resolve(strict=True)
-        displays_root = (state_root / "displays").resolve(strict=True)
-        root = display.root.resolve(strict=True)
-        root.relative_to(displays_root)
-        root_stat = root.stat(follow_symlinks=False)
-        marker = root / SESSION_MARKER
-        marker_stat = marker.stat(follow_symlinks=False)
-        marker_content = marker.read_text(encoding="ascii")
-        valid = (
-            stat.S_ISDIR(root_stat.st_mode)
-            and stat.S_ISREG(marker_stat.st_mode)
-            and not root_stat.st_mode & 0o077
-            and not marker_stat.st_mode & 0o077
-            and marker_content == DISPLAY_MARKER_CONTENT
-        )
-    except (OSError, UnicodeError, ValueError):
-        valid = False
-    if not valid:
-        # Do not recursively remove a path that no longer has the expected
-        # private shape. Leaving a stale directory is safer than deletion of
-        # an operator-replaced path.
+        root = _session_path(display, state_dir)
+        with _directory(root.parent) as parent, _directory(root) as session:
+            if not (_private(os.fstat(parent)) and _private(os.fstat(session))
+                    and _marker(root / SESSION_MARKER)):
+                return
+            entry = os.stat(root.name, dir_fd=parent, follow_symlinks=False)
+            if not os.path.samestat(entry, os.fstat(session)):
+                return
+            # Linux fd-relative parent also works with Python 3.10 rmtree.
+            shutil.rmtree(Path("/proc/self/fd") / str(parent) / root.name)
+    except (OSError, ValueError):
         return
-    shutil.rmtree(display.root)
 
 
 def _pid_is_running(pid: int) -> bool:
@@ -168,36 +168,30 @@ def cleanup_orphaned_displays(state_dir: Path) -> None:
     """
     displays_root = state_dir / "displays"
     try:
-        root = displays_root.resolve(strict=True)
-        entries = tuple(root.iterdir())
-    except OSError:
+        with _directory(displays_root) as fd:
+            if not _private(os.fstat(fd)):
+                return
+            names = os.listdir(fd)
+    except (OSError, ValueError):
         return
-    for candidate in entries:
-        try:
-            if candidate.is_symlink() or not candidate.name.startswith("run-"):
-                continue
-            marker = candidate / SESSION_MARKER
-            owner = candidate / OWNER_FILE
-            marker_stat = marker.stat(follow_symlinks=False)
-            owner_stat = owner.stat(follow_symlinks=False)
-            data = json.loads(owner.read_text(encoding="ascii"))
-            pid = data.get("pid")
-            if (
-                not stat.S_ISREG(marker_stat.st_mode)
-                or not stat.S_ISREG(owner_stat.st_mode)
-                or marker.read_text(encoding="ascii") != DISPLAY_MARKER_CONTENT
-                or isinstance(pid, bool)
-                or not isinstance(pid, int)
-                or _pid_is_running(pid)
-            ):
-                continue
-            resolved = candidate.resolve(strict=True)
-            resolved.relative_to(root)
-            if resolved.stat(follow_symlinks=False).st_mode & 0o077:
-                continue
-        except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError):
+    for name in names:
+        if not name.startswith("run-"):
             continue
-        shutil.rmtree(candidate)
+        candidate = displays_root / name
+        try:
+            with _regular(candidate / OWNER_FILE) as owner:
+                if not _private(os.fstat(owner.fileno())):
+                    continue
+                contents = owner.read(1025)
+                if len(contents) > 1024:
+                    continue
+                data = json.loads(contents)
+            pid = data.get("pid") if isinstance(data, dict) else None
+            if type(pid) is not int or pid <= 0 or _pid_is_running(pid):
+                continue
+        except (OSError, ValueError, OverflowError, RecursionError):
+            continue
+        remove_private_display(PrivateDisplay(candidate, candidate / "x11", 100), state_dir)
 
 
 def vnc_viewer_command(port: int) -> list[str]:

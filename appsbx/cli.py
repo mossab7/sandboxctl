@@ -317,11 +317,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise
     if args.execute:
         from .runtime import execute
-        with profile_lock(state_scope):
-            if home_capacity is not None:
-                verify_home_volume(identity.home_dir, args.home_max_mib)
-            record_egress(state_scope, plan.egress)
-            status = execute(runtime, vnc_service)
+        try:
+            with profile_lock(state_scope):
+                if home_capacity is not None:
+                    verify_home_volume(identity.home_dir, args.home_max_mib)
+                record_egress(state_scope, plan.egress)
+                status = execute(runtime, vnc_service)
+        finally:
+            # The lock, capacity check or helper validation can fail before
+            # execute takes ownership of the VNC service.
+            if private_display is not None:
+                remove_private_display(private_display, identity.state_dir)
         # A first-run or explicitly coordinated update executes against a
         # private game directory.  Only after Zaap exits cleanly do we inspect
         # its manifest and atomically publish program files to the shared
