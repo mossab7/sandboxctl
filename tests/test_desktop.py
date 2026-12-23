@@ -110,3 +110,18 @@ class DesktopTests(unittest.TestCase):
         store.update(record)
         self.w.controller._recover()
         self.assertEqual(store.list()[0].state, "Stopped")
+
+
+@unittest.skipUnless(gui.QT_AVAILABLE and os.environ.get("DISPLAY"), "requires PySide6 and X11")
+class NativeStartupTests(unittest.TestCase):
+    def test_qt_xcb_plugin_loads(self):
+        import subprocess
+        import sys
+        # A platform plugin failure aborts the interpreter. Isolate it from
+        # the rest of the suite and override the usual offscreen test backend.
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, "-c",
+                            "from PySide6.QtWidgets import QApplication; "
+                            "app = QApplication([]); assert app.platformName() == 'xcb'"],
+                           cwd=tmp, env=dict(os.environ, QT_QPA_PLATFORM="xcb"),
+                           check=True, timeout=15)

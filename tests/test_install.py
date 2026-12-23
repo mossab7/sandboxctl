@@ -11,6 +11,10 @@ from appsbx.paths import state_root
 
 
 class InstallTests(unittest.TestCase):
+    def test_debian_x11_cursor_library_is_required(self):
+        for optional in (False, True):
+            self.assertIn("libxcb-cursor0", install.package_plan("apt", include_optional=optional))
+
     def test_detect_package_manager_uses_supported_precedence(self):
         available = {"dnf": "/usr/bin/dnf", "pacman": "/usr/bin/pacman"}
         self.assertEqual(install.detect_package_manager(available.get), "dnf")

@@ -103,3 +103,7 @@ Six routing checks passed, including a disposable Linux namespace lab that ran p
 Installed the controller and matching privileged helpers on the test host. The [combined diagnostic](docs/DIAGNOSTIC.md#live-selected-egress-verification) passed direct hardware GLX and pixel readbacks on Intel UHD Graphics 620 alongside real Wi-Fi DNS and verified TLS 1.3 to www.ankama.com. The namespace and virtual interface were removed. The installed Settings button reported GLX verified. All 204 tests passed in 103.797 seconds with the hardware GLX test enabled.
 
 The live test used one disposable guest. Authentication, sustained gameplay, concurrent live sessions and other GPU drivers remain unverified. The disconnect and spare-route checks used private lab interfaces.
+
+### Native desktop startup
+
+Fixed Debian X11 startup after the installed Qt XCB plugin failed to load libxcb-cursor.so.0. The minimal and full apt plans include libxcb-cursor0. Host diagnostics check the shared library and a separate subprocess test loads the native XCB plugin when DISPLAY is available. Nine installer and six desktop tests passed. The installed appsbx-gui command opened a visible 1180 × 760 window on X11.

@@ -8,6 +8,7 @@ privileged step for the already-restricted real-network helper.
 from __future__ import annotations
 
 import argparse
+import ctypes
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -53,7 +54,7 @@ class Check:
 
 PACKAGE_MAP: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {
-        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1"),
+        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1", "libxcb-cursor0"),
         "network": ("iptables", "network-manager"),
         "display": ("xvfb", "x11vnc", "tigervnc-viewer", "x11-xkb-utils"),
         "gpu": ("mesa-utils", "libgl1-mesa-dri", "libegl1", "libdrm2"),
@@ -144,6 +145,15 @@ def diagnostics(root: Path = PROJECT_ROOT) -> tuple[Host, list[Check]]:
               host.package_manager or "no supported package manager detected"),
         validate_payload(root),
     ]
+    try:
+        ctypes.CDLL("libxcb-cursor.so.0")
+    except OSError as exc:
+        detail = f"Qt X11 startup requires libxcb-cursor.so.0 ({exc})"
+        if host.package_manager == "apt":
+            detail += ". Install libxcb-cursor0"
+        checks.append(Check("qt-xcb-cursor", "error", detail))
+    else:
+        checks.append(Check("qt-xcb-cursor", "ok", "libxcb-cursor.so.0 loaded"))
     for item in capability_dicts():
         if item["name"] in {"bwrap", "ip", "nft", "nsenter", "setpriv", "Xvfb", "x11vnc", "vncviewer", "google-chrome"}:
             checks.append(Check(f"tool:{item['name']}", "ok" if item["available"] else "warning", str(item["detail"])))
