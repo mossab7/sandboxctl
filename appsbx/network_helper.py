@@ -31,6 +31,7 @@ try:
         ResourceNames,
         nft_rules,
         resource_names,
+        subnet_for_id,
         validate_egress_name,
         validate_interface_name,
     )
@@ -43,6 +44,7 @@ except ImportError:  # direct root-owned installation beside network.py
         ResourceNames,
         nft_rules,
         resource_names,
+        subnet_for_id,
         validate_egress_name,
         validate_interface_name,
     )
@@ -57,7 +59,8 @@ PROFILE_HOME_MARKER_CONTENT = "appsbx private per-profile home\n"
 
 def _run(argv: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, check=check, text=True, capture_output=True)
+        return subprocess.run(argv, check=check, text=True, capture_output=True,
+                              env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or str(exc)).strip()
         raise NetworkError(f"command failed: {' '.join(argv)}: {detail}") from exc
@@ -114,7 +117,7 @@ def _validate_private_display_bind(source: str, destination: str) -> None:
         or marker_content != DISPLAY_MARKER_CONTENT
     ):
         raise NetworkError("private X11 socket bind source is unsafe")
-    sudo_uid = os.environ.get("SUDO_UID")
+    sudo_uid = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID")
     if sudo_uid is not None:
         try:
             expected_uid = int(sudo_uid)
@@ -163,7 +166,7 @@ def _validate_private_home_bind(source: str, destination: str) -> None:
         raise NetworkError("private application-home marker is unavailable") from exc
     if marker_content != PROFILE_HOME_MARKER_CONTENT:
         raise NetworkError("private application-home bind source is unsafe")
-    sudo_uid = os.environ.get("SUDO_UID")
+    sudo_uid = os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID")
     if sudo_uid is not None:
         try:
             expected_uid = int(sudo_uid)
@@ -433,11 +436,28 @@ def _install_docker_user_rules(
         _run([iptables, "-A", "DOCKER-USER", *spec])
 
 
-def _flush_policy_table(route_table: int) -> None:
-    # Tables 200..453 are reserved for appsbx profile instances. Flushing only
-    # the selected reserved table removes routes left by an interrupted setup
-    # without touching the main table or any other profile.
-    _run(["ip", "route", "flush", "table", str(route_table)], check=False)
+def _check_policy_space(names, subnet, routes, rules):
+    for rule in rules:
+        if (rule.get("priority") in (names.rule_priority, names.rule_priority + 1)
+                or str(rule.get("table")) == str(names.route_table)):
+            raise NetworkError("routing policy already in use")
+    for route in routes:
+        if str(route.get("table")) == str(names.route_table):
+            raise NetworkError("routing table already in use")
+        dst = route.get("dst")
+        if dst and dst != "default" and subnet.overlaps(ipaddress.IPv4Network(dst, strict=False)):
+            raise NetworkError(f"private subnet overlaps existing route {dst}")
+
+
+def _remove_policy(names, subnet):
+    # Never flush a whole table or delete a rule by priority alone.
+    if names.route_table < 10200 or names.route_table > 10453:
+        raise NetworkError("unsafe routing table")
+    table = str(names.route_table)
+    for offset, action in ((0, ["table", table]), (1, ["unreachable"])):
+        _run(["ip", "rule", "del", "pref", str(names.rule_priority + offset),
+              "from", str(subnet), *action], check=False)
+    _run(["ip", "-4", "route", "flush", "table", table, "proto", "199"], check=False)
 
 
 def _connected_route(interface: str, gateway: ipaddress.IPv4Address) -> tuple[str, str | None] | None:
@@ -446,6 +466,9 @@ def _connected_route(interface: str, gateway: ipaddress.IPv4Address) -> tuple[st
         routes = json.loads(result.stdout)
     except (NetworkError, ValueError, TypeError) as exc:
         raise NetworkError(f"cannot inspect routes for selected egress: {interface}") from exc
+    defaults = [r for r in routes if r.get("dst") == "default"]
+    if not defaults or defaults[0].get("gateway") != str(gateway):
+        return None
     for route in routes:
         destination = route.get("dst")
         if not destination or destination == "default" or route.get("scope") != "link":
@@ -465,9 +488,7 @@ def cleanup(args: argparse.Namespace) -> int:
     _remove_docker_user_rules(args.profile_id)
     for family, table in (("inet", names.nft_table), ("ip", f"{names.nft_table}_nat"), ("ip6", f"{names.nft_table}_v6")):
         _nft_delete(family, table)
-    _flush_policy_table(names.route_table)
-    _run(["ip", "rule", "del", "pref", str(names.rule_priority)], check=False)
-    _run(["ip", "rule", "del", "pref", str(names.rule_priority + 1)], check=False)
+    _remove_policy(names, subnet_for_id(args.profile_id))
     _run(["ip", "link", "del", names.host_veth], check=False)
     _run(["ip", "netns", "del", names.netns], check=False)
     return 0
@@ -477,6 +498,8 @@ def run(args: argparse.Namespace) -> int:
     _require_root()
     _pdeathsig()
     names = resource_names(args.profile_id)
+    if args.route_table != names.route_table or names.route_table != 10200 + args.profile_id:
+        raise NetworkError("controller and helper routing versions differ")
     _safe_name(args.netns, "network namespace")
     _safe_name(args.host_veth, "host veth")
     if args.netns != names.netns or args.host_veth != names.host_veth:
@@ -491,7 +514,7 @@ def run(args: argparse.Namespace) -> int:
         subnet = ipaddress.ip_network(args.subnet, strict=True)
     except ValueError as exc:
         raise NetworkError("invalid private subnet") from exc
-    if not isinstance(subnet, ipaddress.IPv4Network) or subnet.prefixlen != 30:
+    if subnet != subnet_for_id(args.profile_id):
         raise NetworkError("network helper requires an IPv4 /30 subnet")
     try:
         gateway = ipaddress.ip_address(args.gateway) if args.gateway else None
@@ -513,13 +536,31 @@ def run(args: argparse.Namespace) -> int:
     if not definition.dns_servers:
         raise NetworkError("real mode requires at least one DNS server")
     for server in definition.dns_servers:
-        if not isinstance(server, ipaddress.IPv4Address) or server.is_loopback:
+        if (not isinstance(server, ipaddress.IPv4Address) or server.is_loopback or server.is_unspecified
+                or server.is_multicast or server in subnet):
             raise NetworkError("DNS servers must be non-loopback IPv4 addresses")
 
     _check_bwrap_command(args.command)
-    exec_uid, exec_gid = _bwrap_ids(args.command)
-    if args.limits is not None:
-        _check_scope_owner(exec_uid, exec_gid)
+    _bwrap_ids(args.command)
+    # Guest IDs belong to Bubblewrap's user namespace. Always drop host
+    # privileges to the authenticated caller, even without a resource scope.
+    exec_uid = int(os.environ.get("PKEXEC_UID") or os.environ.get("SUDO_UID") or "0")
+    if exec_uid <= 0:
+        raise NetworkError("network setup requires a non-root invoking account")
+    try:
+        exec_gid = pwd.getpwuid(exec_uid).pw_gid
+    except KeyError as exc:
+        raise NetworkError("invoking account unavailable") from exc
+    _check_scope_owner(exec_uid, exec_gid)
+    _check_policy_space(names, subnet,
+                        json.loads(_run(["ip", "-j", "-4", "route", "show", "table", "all"]).stdout),
+                        json.loads(_run(["ip", "-j", "-4", "rule", "show"]).stdout))
+    occupied = _run(["nft", "list", "tables"]).stdout.splitlines()
+    if any(t in occupied for t in (f"table inet {names.nft_table}",
+                                   f"table ip {names.nft_table}_nat",
+                                   f"table ip6 {names.nft_table}_v6")):
+        raise NetworkError("firewall table already in use")
+    policy_started = link_created = firewall_created = False
     created = False
     nft_path: Path | None = None
     docker_user_rules = False
@@ -542,6 +583,7 @@ def run(args: argparse.Namespace) -> int:
         _run(["ip", "netns", "add", names.netns])
         created = True
         _run(["ip", "link", "add", names.host_veth, "type", "veth", "peer", "name", names.guest_veth, "netns", names.netns])
+        link_created = True
         _run(["ip", "addr", "add", f"{host}/30", "dev", names.host_veth])
         _run(["ip", "link", "set", names.host_veth, "up"])
         _run(["ip", "netns", "exec", names.netns, "ip", "link", "set", "lo", "up"])
@@ -553,26 +595,24 @@ def run(args: argparse.Namespace) -> int:
 
         table = str(names.route_table)
         route = str(subnet)
-        # Reclaim only stale routes in this profile's reserved table after an
-        # interrupted previous setup; the namespace/veth collision checks above
-        # still prevent adopting an active instance.
-        _flush_policy_table(names.route_table)
+        policy_started = True
         _run(["ip", "rule", "add", "pref", str(names.rule_priority), "from", route, "table", table])
         _run(["ip", "rule", "add", "pref", str(names.rule_priority + 1), "from", route, "unreachable"])
-        _run(["ip", "route", "add", "table", table, route, "dev", names.host_veth, "src", host])
+        _run(["ip", "route", "add", "table", table, "proto", "199", route, "dev", names.host_veth, "src", host])
         if definition.gateway:
             connected = _connected_route(definition.interface, definition.gateway)
             if connected is None:
                 raise NetworkError(f"gateway {definition.gateway} is not on a connected route for {definition.interface}")
             connected_destination, source = connected
-            connected_command = ["ip", "route", "add", "table", table, connected_destination, "dev", definition.interface]
+            connected_command = ["ip", "route", "add", "table", table, "proto", "199", connected_destination, "dev", definition.interface]
             if source:
                 connected_command.extend(["src", source])
             _run(connected_command)
-            _run(["ip", "route", "add", "table", table, f"{definition.gateway}/32", "dev", definition.interface])
-            _run(["ip", "route", "add", "table", table, "default", "via", str(definition.gateway), "dev", definition.interface])
+            if connected_destination != f"{definition.gateway}/32":
+                _run(["ip", "route", "add", "table", table, "proto", "199", f"{definition.gateway}/32", "dev", definition.interface])
+            _run(["ip", "route", "add", "table", table, "proto", "199", "default", "via", str(definition.gateway), "dev", definition.interface])
         else:
-            _run(["ip", "route", "add", "table", table, "default", "dev", definition.interface])
+            _run(["ip", "route", "add", "table", table, "proto", "199", "default", "dev", definition.interface])
 
         RUN_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(RUN_DIR, 0o700)
@@ -581,9 +621,10 @@ def run(args: argparse.Namespace) -> int:
             handle.write(nft_rules(plan))
         os.chmod(nft_path, 0o600)
         _run(["nft", "-f", str(nft_path)])
+        firewall_created = True
         if _docker_user_chain_exists():
-            _install_docker_user_rules(args.profile_id, names, subnet, definition.interface)
             docker_user_rules = True
+            _install_docker_user_rules(args.profile_id, names, subnet, definition.interface)
 
         # Network setup above is the only root operation. Enter the prepared
         # network namespace while still privileged so setpriv can atomically
@@ -597,24 +638,26 @@ def run(args: argparse.Namespace) -> int:
             payload = _scope_payload(payload, args.limits, exec_uid,
                                      os.stat("/run/netns/" + names.netns).st_ino)
         child_command = _child_command(names.netns, exec_uid, exec_gid, payload)
-        child = subprocess.Popen(child_command, text=True)
+        child = subprocess.Popen(child_command, text=True,
+                                 env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
         return child.wait()
     finally:
         if child is not None and child.poll() is None:
             child.terminate()
             child.wait()
-        if nft_path is not None:
-            if docker_user_rules:
-                _remove_docker_user_rules(args.profile_id)
+        if link_created:
+            _run(["ip", "link", "del", names.host_veth], check=False)
+        if docker_user_rules:
+            _remove_docker_user_rules(args.profile_id)
+        if firewall_created:
             _nft_delete("inet", names.nft_table)
             _nft_delete("ip", f"{names.nft_table}_nat")
             _nft_delete("ip6", f"{names.nft_table}_v6")
+        if nft_path is not None:
             nft_path.unlink(missing_ok=True)
+        if policy_started:
+            _remove_policy(names, subnet)
         if created:
-            _flush_policy_table(names.route_table)
-            _run(["ip", "rule", "del", "pref", str(names.rule_priority)], check=False)
-            _run(["ip", "rule", "del", "pref", str(names.rule_priority + 1)], check=False)
-            _run(["ip", "link", "del", names.host_veth], check=False)
             _run(["ip", "netns", "del", names.netns], check=False)
 
 
@@ -623,6 +666,7 @@ def parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="action", required=True)
     run_parser = sub.add_parser("run")
     run_parser.add_argument("--profile-id", type=int, required=True)
+    run_parser.add_argument("--route-table", type=int, required=True)
     run_parser.add_argument("--netns", required=True)
     run_parser.add_argument("--host-veth", required=True)
     run_parser.add_argument("--subnet", required=True)

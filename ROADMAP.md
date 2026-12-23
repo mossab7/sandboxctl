@@ -91,3 +91,9 @@ Implemented in PySide6 with a bundled vector illustration, window-local themes, 
 1. P0 hardware GLX. **Passed on Intel X11** after reproducing stage 12. The [hardware test](docs/DIAGNOSTIC.md#hardware-glx-on-x11) verified a direct accelerated context, two pixel readbacks and denial of primary device opens. Test other drivers separately.
 2. P0 online isolation. Prevent routing collisions, validate live selection, protect the host and check rollback with a local network lab.
 3. P1 deployment. Check helper versions, DNS, connectivity and teardown. Keep privileged live tests distinct from isolated lab results. Do not weaken routing or graphics policy for compatibility.
+
+### P0 online isolation
+
+Implemented routing tables 10200–10453, an explicit table handshake between controller and helper, collision checks, scoped cleanup and host-input filtering. The helper revalidates a selected gateway and drops host privileges to the invoking account. Old versions could select Linux tables 253–255 for profiles 53–55. Upgrade the helper and controller together. Do not use old cleanup commands for those profiles.
+
+Six routing checks passed, including a disposable Linux namespace lab that ran profile 54 with real nftables, DNS, TCP, NAT, loss of the selected link, a spare interface and teardown. The lab substitutes only the host account transition because the test user namespace maps one UID. The full suite with host GLX enabled passed 202 tests. All three default installed helper files matched after deployment.

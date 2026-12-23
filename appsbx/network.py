@@ -167,7 +167,7 @@ def resource_names(profile_id: int) -> ResourceNames:
         netns=f"appsbx-{profile_id}",
         host_veth=f"appsbx-h{profile_id}",
         guest_veth="eth0",
-        route_table=200 + profile_id,
+        route_table=10200 + profile_id,
         rule_priority=1000 + profile_id * 2,
         nft_table=f"appsbx_{profile_id}",
     )
@@ -304,11 +304,16 @@ def nft_rules(plan: NetworkPlan) -> str:
     subnet = plan.subnet
     egress = plan.definition.interface
     return f"""table inet {n.nft_table} {{
+    chain input {{
+        type filter hook input priority -150; policy accept;
+        iifname \"{n.host_veth}\" drop
+    }}
     chain forward {{
         type filter hook forward priority -150; policy accept;
         iifname \"{n.host_veth}\" ip saddr {subnet} oifname \"{egress}\" accept
         iifname \"{egress}\" ip daddr {subnet} oifname \"{n.host_veth}\" ct state established,related accept
         iifname \"{n.host_veth}\" drop
+        oifname \"{n.host_veth}\" drop
     }}
 }}
 table ip {n.nft_table}_nat {{

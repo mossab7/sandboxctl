@@ -538,6 +538,7 @@ def _execution_command(plan: LaunchPlan) -> list[str]:
     definition = network.definition
     command = [
         str(helper), "run", "--profile-id", str(network.profile_id),
+        "--route-table", str(network.names.route_table),
         "--netns", network.names.netns, "--host-veth", network.names.host_veth,
         "--subnet", str(network.subnet), "--egress", definition.name,
         "--interface", definition.interface,
