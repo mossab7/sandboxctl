@@ -87,4 +87,4 @@ profiles, credentials, or game files directly between realms.
 
 See the [AppSBX gap report](docs/APPSBX-GAP-REPORT.md) for current limits and the [process and storage checks](docs/DIAGNOSTIC.md#process-listing) for operator instructions.
 
-[Development roadmap](ROADMAP.md) · [Runtime and graphics measurements](docs/performance/p2/README.md) · [Isolation and sustained tests](docs/performance/p3/README.md)
+[Development roadmap](ROADMAP.md) · [Runtime and graphics measurements](docs/performance/p2/README.md) · [Isolation and sustained tests](docs/performance/p3/README.md) · [Offline startup optimization](docs/performance/mounts/README.md)

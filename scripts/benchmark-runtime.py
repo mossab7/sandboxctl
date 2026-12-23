@@ -4,6 +4,7 @@ import platform
 import errno
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -21,12 +22,12 @@ PROJECT = Path(__file__).resolve().parents[1]
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
 
 
-def namespace(project, folder, app, name, render, store=None):
+def namespace(project, folder, app, name, render, store=None, *, staging):
     from appsbx.elf import prepare_runtime_bundle
     from appsbx.gpu import detect_hardware_gpu
     from appsbx.identity import ensure_identity
     from appsbx.profile import load_profile
-    from appsbx.runtime import prepare_plan
+    from appsbx.runtime import CPU_ROOT, prepare_plan, staged_cpu_mount
 
     profile = load_profile(project / "profiles/example.toml")
     from appsbx.hardware import CATALOG
@@ -47,7 +48,10 @@ def namespace(project, folder, app, name, render, store=None):
                         gpu_mode="hardware" if gpu else "auto", gpu_info=gpu)
     if "--unshare-net" not in plan.argv or "DISPLAY" in plan.argv or "WAYLAND_DISPLAY" in plan.argv:
         raise RuntimeError("unexpected guest permissions")
-    return plan.argv, ENV
+    argv = staging.enter_context(staged_cpu_mount(plan)).argv
+    if plan.cpu_mount_start is None or argv[plan.cpu_mount_start + 2] != CPU_ROOT:
+        raise RuntimeError("expected a staged CPU mount")
+    return argv, ENV, Path(argv[plan.cpu_mount_start + 1])
 
 
 def measure(job, barrier, first, meter):
@@ -125,24 +129,28 @@ def campaign(args, root, out):
     subprocess.run([*cc, PROJECT / "native/lifecycle.c", *flags, "-o", app / "work"], check=True)
     digest = hashlib.sha256((app / "work").read_bytes()).hexdigest()
     print(json.dumps(dict(kernel=platform.release(), graphics=bool(args.render), sha256=digest,
-                          seconds=args.seconds, profile_cpus=8 if args.backend=="namespace" else None, backend=args.backend)), file=out, flush=True)
+                          seconds=args.seconds, grouped_cpu=args.backend == "namespace",
+                          profile_cpus=8 if args.backend=="namespace" else None, backend=args.backend)), file=out, flush=True)
     for width in args.widths:
         # Keep capacity for the desktop and other users. Never claim a skipped sample.
         budget = 128
         if available() < 640 + width * budget:
             raise RuntimeError("insufficient memory headroom")
-        with tempfile.TemporaryDirectory(dir=root) as tmp, ThreadPoolExecutor(width) as pool:
+        with tempfile.TemporaryDirectory(dir=root) as tmp, ExitStack() as staging, ThreadPoolExecutor(width) as pool:
             state = Path(tmp)
             for phase in ("cold", "warm", "sustained"):
                 duration = args.seconds if phase == "sustained" else 0
                 jobs = []
+                trees = []
                 start = time.monotonic()
                 for index in range(width):
                     name = f"job-{index}"
                     folder = state / name
                     folder.mkdir(mode=0o700, exist_ok=True)
                     if args.backend == "namespace":
-                        cmd, env = namespace(PROJECT, folder, app, name, args.render, state / "objects")
+                        cmd, env, tree = namespace(PROJECT, folder, app, name, args.render,
+                                                   state / "objects", staging=staging)
+                        trees.append(tree)
                         sep = cmd.index("--")
                         cmd[sep:sep] = ["--setenv", "RUN_SECONDS", str(duration)]
                     else:
@@ -162,8 +170,11 @@ def campaign(args, root, out):
                         r["begin"] + r["phases"]["steady"][0] for r in rows)
                     if overlap <= 0:
                         raise RuntimeError("steady workloads did not overlap")
-                print(json.dumps(dict(width=width, phase=phase, setup_s=setup, disk_mib=footprint(state),
+                staged_mib = sum(footprint(tree) + tree.stat().st_blocks / 2048 for tree in trees)
+                print(json.dumps(dict(width=width, phase=phase, setup_s=setup,
+                                      disk_mib=footprint(state) + staged_mib, cpu_tree_mib=staged_mib,
                                       rows=rows)), file=out, flush=True)
+                staging.close()
                 print(args.backend, width, phase, "passed", flush=True)
     if hashlib.sha256((app / "work").read_bytes()).hexdigest() != digest:
         raise RuntimeError("workload changed during campaign")

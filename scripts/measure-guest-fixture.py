@@ -15,7 +15,7 @@ from appsbx.elf import prepare_runtime_bundle
 from appsbx.guest_fixture import guest_snapshot
 from appsbx.identity import ensure_identity
 from appsbx.profile import load_profile
-from appsbx.runtime import prepare_plan
+from appsbx.runtime import prepare_plan, staged_cpu_mount
 
 
 def main(root):
@@ -41,7 +41,9 @@ def main(root):
     for pair in range(21):
         for enabled in (bool(pair % 2), not bool(pair % 2)):
             start = time.perf_counter_ns()
-            with (guest_snapshot(plan, config, 2000) if enabled else nullcontext(plan)) as current:
+            with staged_cpu_mount(plan) as staged, (
+                guest_snapshot(staged, config, 2000) if enabled else nullcontext(staged)
+            ) as current:
                 setup = time.perf_counter_ns()
                 subprocess.run(current.argv, env=env, check=True)
             print(json.dumps(dict(pair=pair, enabled=enabled, setup_ms=(setup-start)/1e6,

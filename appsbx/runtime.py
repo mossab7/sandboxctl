@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+import tempfile
 import os
 from pathlib import Path
 import signal
@@ -32,6 +34,11 @@ class LaunchPlan:
     runtime_root: Path | None = None
     network_plan: NetworkPlan | None = None
     limits: Limits = Limits()
+    cpu_mount_start: int | None = None
+    cpu_count: int = 0
+
+
+CPU_ROOT = "/sys/devices/system/cpu"
 
 
 IDENTITY_DESTINATIONS = (
@@ -418,8 +425,12 @@ def prepare_plan(
     # bubblewrap/Python disagreed about descriptor lifetime.
     separator = argv.index("--")
     mounts: list[str] = []
+    cpu_mounts = []
     for destination, source in identity_files.items():
-        mounts.extend(["--ro-bind", str(source), destination])
+        group = cpu_mounts if network_mode == "stub" and destination.startswith(CPU_ROOT + "/") else mounts
+        group.extend(["--ro-bind", str(source), destination])
+    cpu_mount_start = separator + len(mounts) if cpu_mounts else None
+    mounts.extend(cpu_mounts)
     if resolv_conf is not None:
         mounts.extend(["--ro-bind", str(resolv_conf), "/etc/resolv.conf"])
     argv[separator:separator] = mounts
@@ -427,6 +438,8 @@ def prepare_plan(
         argv=argv,
         pass_fds=(),
         identity_files=identity_files,
+        cpu_mount_start=cpu_mount_start,
+        cpu_count=identity.cpu_count,
         network_mode=network_mode,
         runtime_root=runtime_root,
         network_plan=network_plan,
@@ -534,7 +547,39 @@ def _execution_command(plan: LaunchPlan) -> list[str]:
     return command
 
 
+@contextmanager
+def staged_cpu_mount(plan: LaunchPlan):
+    """Group only known offline CPU inputs, never a persistent state directory."""
+    start = plan.cpu_mount_start
+    if plan.network_mode != "stub" or start is None:
+        yield plan
+        return
+    paths = [p for p in _identity_destinations(plan.cpu_count) if p.startswith(CPU_ROOT + "/")]
+    expected = [arg for p in paths for arg in ("--ro-bind", str(plan.identity_files[p]), p)]
+    end = start + len(expected)
+    if end > plan.argv.index("--") or plan.argv[start:end] != expected:
+        raise ValueError("unexpected CPU mount layout")
+    with tempfile.TemporaryDirectory(prefix="appsbx-cpu-", dir="/tmp") as folder:
+        for destination in paths:
+            target = Path(folder) / Path(destination).relative_to(CPU_ROOT)
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with _regular(plan.identity_files[destination]) as source:
+                data = source.read(4097)
+            if len(data) > 4096:
+                raise ValueError("oversized CPU profile file")
+            with target.open("xb") as out:
+                os.fchmod(out.fileno(), 0o600)
+                out.write(data)
+        argv = plan.argv[:start] + ["--ro-bind", folder, CPU_ROOT] + plan.argv[end:]
+        yield replace(plan, argv=argv, cpu_mount_start=None)
+
+
 def execute(plan: LaunchPlan, vnc_service=None) -> int:
+    with staged_cpu_mount(plan) as staged:
+        return _execute(staged, vnc_service)
+
+
+def _execute(plan: LaunchPlan, vnc_service=None) -> int:
     """Execute a plan in a killable process group.
 
     The process-group boundary is required for both display backends. Host

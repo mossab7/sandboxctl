@@ -15,7 +15,8 @@ from appsbx.display import (DisplayError, create_private_display, remove_private
 from appsbx.elf import prepare_runtime_bundle
 from appsbx.identity import ensure_identity
 from appsbx.profile import load_profile
-from appsbx.runtime import prepare_plan
+from appsbx.runtime import CPU_ROOT, execute, prepare_plan, staged_cpu_mount
+from appsbx.profile import ProfileError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,6 +36,37 @@ class IsolationBoundaries(unittest.TestCase):
     def bundle(self):
         shutil.copy2("/bin/true", self.app / "check")
         return prepare_runtime_bundle(self.app, self.cmd, self.identity.state_dir)
+
+    def test_cpu_tree_is_private_complete_and_read_only(self):
+        subprocess.run(["cc", "-Wall", "-Werror", ROOT / "tests/fixtures/check_cpu_mount.c",
+                        "-o", self.app / "check"], check=True)
+        bundle = prepare_runtime_bundle(self.app, self.cmd, self.identity.state_dir)
+        plan = prepare_plan(self.profile, self.identity, self.app, self.cmd, "stub", bundle)
+        (self.identity.files_dir / "unrelated").write_text("private")
+        expected = {Path(p).relative_to(CPU_ROOT): src.read_bytes()
+                    for p, src in plan.identity_files.items() if p.startswith(CPU_ROOT + "/")}
+        original = plan.argv.copy()
+        with staged_cpu_mount(plan) as staged:
+            folder = Path(staged.argv[plan.cpu_mount_start + 1])
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+            self.assertEqual({p.relative_to(folder): p.read_bytes()
+                              for p in folder.rglob("*") if p.is_file()}, expected)
+            self.assertEqual(staged.argv.count("--ro-bind"), original.count("--ro-bind") - len(expected) + 1)
+            with staged_cpu_mount(plan) as second:
+                self.assertNotEqual(str(folder), second.argv[plan.cpu_mount_start + 1])
+        self.assertFalse(folder.exists())
+        self.assertEqual(execute(plan), 0)
+        self.assertEqual(plan.argv, original)
+
+    def test_cpu_staging_rejects_links_and_modified_layout(self):
+        plan = prepare_plan(self.profile, self.identity, self.app, self.cmd, "stub", self.bundle())
+        with self.assertRaises(ValueError), staged_cpu_mount(replace(plan, argv=["extra", *plan.argv])):
+            self.fail("accepted changed layout")
+        source = plan.identity_files[CPU_ROOT + "/online"]
+        source.unlink()
+        source.symlink_to(self.other.file_paths()[CPU_ROOT + "/online"])
+        with self.assertRaises((ProfileError, OSError)), staged_cpu_mount(plan):
+            self.fail("followed linked CPU source")
 
     def test_display_must_belong_to_same_instance(self):
         other = create_private_display(self.other.state_dir)

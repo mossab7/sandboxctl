@@ -54,3 +54,11 @@ Resumed from the P3 checkpoint. [Measurements and reproduction](docs/performance
 ### P0 fixed-profile attribution complete
 
 The [paired experiment](docs/performance/mounts/README.md) held an offline profile fixed for 32 measured rounds. Adding 72 file mounts cost 50.17 ms versus 0.93 ms for one directory. P2 can now test grouping private files, counting preparation and verifying the read-only boundary. The historical profiles remain unknown.
+
+### P2 offline startup optimization complete
+
+|Priority / task|Status|Dependencies|Progress|Acceptance criteria|Evidence or benchmark|Blocker / next check|
+|---|---|---|---|---|---|---|
+|P2 offline CPU mounts|Implemented and verified|Fixed-profile attribution 2e7e58c, private temporary storage|One read-only CPU directory per offline execution, lifecycle and fixture runners updated|Lower median launch time including cleanup at every tested width, preserve file contents and isolation|[24 pairs per profile](docs/performance/mounts/README.md#paired-results), 8.63–70.18 ms saved. 186 tests passed in 73.016 s|SIGKILL of controller may leave temporary data. Real-network path unchanged. Desktop and controlled EGL qualification remain open.|
+
+Two concurrent hardware EGL guests passed the grouped launch smoke test. The native headless runner also passed. The fixture test recorded +1.49 ms median across 21 pairs. These checks do not close the outstanding graphics throughput or large fixture memory targets.

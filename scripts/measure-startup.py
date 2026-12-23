@@ -1,5 +1,6 @@
 """Repeated interleaved launch measurements using real, disposable catalog profiles."""
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import random
@@ -18,7 +19,7 @@ from appsbx.elf import prepare_runtime_bundle
 from appsbx.hardware import CATALOG, generate_hardware
 from appsbx.identity import _materialize_generated_identity, _new_identity
 from appsbx.profile import load_profile
-from appsbx.runtime import prepare_plan
+from appsbx.runtime import prepare_plan, staged_cpu_mount
 
 
 def measure(argv, split):
@@ -71,11 +72,28 @@ def mount_cases(argv, source):
             for name, args in extras.items()}
 
 
-def main(root, repeats, split=False, mounts=False):
+def compare_cpu(plans, repeats, rng):
+    for iteration in range(repeats + 1):
+        for cores in rng.sample(list(plans), len(plans)):
+            plan = plans[cores]
+            for grouped in rng.sample([False, True], 2):
+                start = time.monotonic_ns()
+                with (staged_cpu_mount(plan) if grouped else nullcontext(plan)) as current:
+                    staged = time.monotonic_ns()
+                    sample = measure(current.argv, True)
+                total = (time.monotonic_ns() - start) / 1e6
+                setup = (staged - start) / 1e6
+                print(json.dumps(dict(iteration=iteration, cores=cores, grouped=grouped,
+                                      binds=current.argv.count("--ro-bind"), setup_ms=setup,
+                                      inclusive_ready_ms=setup + sample["ready_ms"],
+                                      total_ms=total, **sample)), flush=True)
+
+
+def main(root, repeats, split=False, mounts=False, compare=False):
     profile = load_profile(ROOT / "profiles/example.toml")
     app = root / "app"
     app.mkdir()
-    if split:
+    if split or mounts or compare:
         subprocess.run(["cc", "-O2", ROOT / "native/startup_probe.c", "-o", app / "work"], check=True)
     else:
         shutil.copy2("/bin/true", app / "work")
@@ -94,6 +112,8 @@ def main(root, repeats, split=False, mounts=False):
         bundle = prepare_runtime_bundle(app, command, state, artifact_store=root / "store")
         plans[n] = prepare_plan(profile, identity, app, command, "stub", bundle)
     rng = random.Random(42)
+    if compare:
+        return compare_cpu(plans, repeats, rng)
     if mounts:
         cases = mount_cases(plans[8].argv, root / "data")
         for iteration in range(repeats + 1):
@@ -114,8 +134,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=12)
     parser.add_argument("--split", action="store_true", help="use a guest readiness marker instead of /bin/true")
-    parser.add_argument("--mounts", action="store_true",
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare-cpu", action="store_true",
+                       help="compare direct mounts and staged offline CPU files including cleanup")
+    group.add_argument("--mounts", action="store_true",
                         help="compare extra directory and read-only mount costs on one 8-CPU plan using the split probe")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder), args.repeats, args.split or args.mounts, args.mounts)
+        main(Path(folder), args.repeats, args.split, args.mounts, args.compare_cpu)
