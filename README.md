@@ -74,9 +74,11 @@ passphrase or forcibly stopping the launcher can require another prompt.
 On Debian/Ubuntu, older installations may need `gnome-keyring`, `dbus`,
 `libsecret-1-0`, `python3-gi`, `gir1.2-secret-1` and `zenity`. AppSBX uses
 the system Python for desktop Secret Service access, independently of Qt's
-virtual environment. The Wi-Fi test reached the Google sign-in page in the private browser.
-Completing authorization and returning through a `zaap:` link remain
-unverified. Host protocol registration stays disabled.
+virtual environment. The Wi-Fi test completed Google sign-in in the private browser.
+When Chrome prompts, choose **Open xdg-open**. The Launcher 2 broker
+forwards the login callback to the running launcher within the same
+instance. Other custom links are blocked. No host protocol registration
+is required. Avoid sharing complete authentication logs or callback URLs.
 
 ## Online mode and graphics
 

@@ -438,15 +438,22 @@ def _private_browser_source() -> Path:
     return executable
 
 
-def _write_private_xdg_open(bundle_root: Path, browser: Path) -> Path:
+def _write_private_xdg_open(bundle_root: Path, browser: Path, *, launcher2: bool = False) -> Path:
     """Write a narrow in-sandbox replacement for ``xdg-open``.
 
-    Only one HTTP(S) URL is accepted.  File, data, JavaScript, arbitrary
-    custom schemes, option-like arguments, and host desktop dispatch are
-    rejected.  The launched browser stores state only below the already
-    private profile HOME and inherits the application namespace and selected
-    egress policy.
+    Web links open in private Chrome. Only Launcher 2 gets its dedicated
+    login callback, passed as one argument to the same read-only executable.
+    The launcher validates the OAuth response and owns the single-instance lock.
     """
+    callback = r"""case "$url" in
+  zaap://login[?]?*|zaap://login/[?]?*)
+    case "$url" in
+      *[[:space:][:cntrl:]]*|*\\*) exit 64 ;;
+    esac
+    exec /opt/app/zaap "$url" </dev/null >/dev/null 2>&1
+    ;;
+esac
+""" if launcher2 else ""
     browser_path = "/" + str(browser.resolve().relative_to("/"))
     path = bundle_root / "usr" / "bin" / "xdg-open"
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -455,10 +462,11 @@ def _write_private_xdg_open(bundle_root: Path, browser: Path) -> Path:
         "# appsbx private URL broker; never delegates to the host desktop.\n"
         "set -eu\n"
         "if [ \"$#\" -ne 1 ]; then\n"
-        "  echo 'appsbx xdg-open: exactly one HTTP(S) URL is required' >&2\n"
+        "  echo 'appsbx xdg-open: exactly one URL is required' >&2\n"
         "  exit 64\n"
         "fi\n"
         "url=$1\n"
+        f"{callback}"
         "case \"$url\" in\n"
         "  http://*|https://*) ;;\n"
         "  *) echo 'appsbx xdg-open: blocked non-web URL' >&2; exit 64 ;;\n"
@@ -866,6 +874,8 @@ def prepare_runtime_bundle(
         display_key += "-swrast"
     gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
     broker_key = "browser" if browser_executable is not None else "nobrowser"
+    if private_keys and browser_executable is not None:
+        broker_key = "browser-login-v1"
     trace_key = "trace" if trace_hardware else "notrace"
     if private_keys:
         trace_key += "-keyring2"
@@ -1166,7 +1176,7 @@ def prepare_runtime_bundle(
                         _stage_host_path(source, temporary, staged, store=store)
                     browser_queue.append(source)
             staged_browser = temporary / browser_executable.relative_to("/")
-            _write_private_xdg_open(temporary, browser_executable)
+            _write_private_xdg_open(temporary, browser_executable, launcher2=private_keys)
         df_helper = temporary / "usr" / "bin" / "df"
         df_helper.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
         df_helper.write_text(df_script, encoding="utf-8")

@@ -166,3 +166,12 @@ distinct entries, each unlocked twice inside Bubblewrap without prompting,
 and deletion removed each entry. The full GLX-enabled suite passed all
 215 tests in 95.887 seconds. Desktop keyring availability remains required.
 No account sign-in or non-Debian distribution validation in this phase.
+
+## 2026-12-23 — P0 Launcher 2 browser callback
+
+Fixed the private browser handoff for Launcher 2. The generated helper
+accepts the login callback as one quoted argument to the fixed guest
+executable. The legacy helper remains web-only. No host registration.
+Validated malformed-link rejection, a synthetic callback in private Xvfb
+and successful live Google sign-in over Wi-Fi. All 216 tests passed with
+GLX enabled in 141.898 seconds. Retro launch and account restore follow.

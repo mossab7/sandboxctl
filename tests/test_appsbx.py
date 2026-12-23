@@ -922,6 +922,34 @@ class RuntimeTests(unittest.TestCase):
             self.assertNotIn("/usr/bin/xdg-open", body)
             self.assertNotIn("--no-sandbox", body)
 
+    def test_launcher_login_dispatch_is_private_and_exact(self):
+        profile = load_profile(EXAMPLE)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "app"
+            app.mkdir()
+            shutil.copy2("/bin/sh", app / "probe")
+            launcher = app / "zaap"
+            launcher.write_text('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = "$EXPECTED" ] && : > "$HOME/delivered"\n')
+            launcher.chmod(0o755)
+            identity = ensure_identity(profile, root / "state")
+            command = ["/opt/app/probe", "-c", """
+                export EXPECTED='zaap://login?code=dummy&state=opaque%20value'
+                for bad in 'zaap://login.evil?q' 'zaap://login@other?q' 'zaap://login' \
+                    'zaap://login?x y' 'zaap://other?q' 'file:///etc/passwd' 'zaap://login/path?q'; do
+                    xdg-open "$bad" 2>/dev/null
+                    [ "$?" = 64 ] || exit 1
+                done
+                xdg-open "$EXPECTED" extra 2>/dev/null
+                [ "$?" = 64 ] || exit 2
+                exec xdg-open "$EXPECTED"
+            """]
+            bundle = prepare_runtime_bundle(app, command, identity.state_dir)
+            _write_private_xdg_open(bundle.root, Path("/opt/browser"), launcher2=True)
+            plan = prepare_plan(profile, identity, app, command, "stub", bundle)
+            self.assertEqual(execute(plan), 0)
+            self.assertTrue((identity.home_dir / "delivered").exists())
+
     def test_private_url_broker_allows_host_display_but_not_headless_launches(self):
         _validate_url_broker_display("xvfb", True)
         _validate_url_broker_display("host", True)

@@ -152,8 +152,9 @@ second one.
   [`appsbx/runtime.py:375-422`](../appsbx/runtime.py:375)).
 - **Verified, static application evidence:** Zaap's bundled main process has
   `openExternal` code and allows HTTPS URLs before delegating them. The
-  sandbox broker permits only HTTP(S) and runs a staged browser inside the
-  sandbox display/network namespace. The discovered callback text is
+  sandbox broker opens HTTP(S) in a staged browser inside the sandbox.
+  Launcher 2 additionally accepts the `zaap://login` callback via the same
+  private launcher executable. The legacy callback text is
   `http://127.0.0.1:9001/authorized`; a namespace-local callback does not
   require a host listening port.
 
