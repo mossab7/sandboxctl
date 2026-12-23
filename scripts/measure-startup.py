@@ -3,6 +3,8 @@ import argparse
 import json
 from pathlib import Path
 import random
+import resource
+import select
 import shutil
 import subprocess
 import sys
@@ -19,11 +21,45 @@ from appsbx.profile import load_profile
 from appsbx.runtime import prepare_plan
 
 
-def main(root, repeats):
+def measure(argv, split):
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C"}
+    # Single-threaded runner with no other child processes during a sample.
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = time.monotonic_ns()
+    if split:
+        with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
+            if not select.select([child.stdout], [], [], 30)[0]:
+                child.kill()
+                raise TimeoutError("no guest readiness marker")
+            marker = child.stdout.read(1)
+            ready = time.monotonic_ns()
+            try:
+                status = child.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                raise
+            if status or marker != b"R":
+                raise RuntimeError("guest startup probe failed")
+    else:
+        subprocess.run(argv, check=True, env=env)
+    end = time.monotonic_ns()
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    result = dict(elapsed_ms=(end - start) / 1e6,
+                  system_ms=(after.ru_stime - before.ru_stime) * 1000,
+                  user_ms=(after.ru_utime - before.ru_utime) * 1000)
+    if split:
+        result.update(ready_ms=(ready - start) / 1e6, tail_ms=(end - ready) / 1e6)
+    return result
+
+
+def main(root, repeats, split=False):
     profile = load_profile(ROOT / "profiles/example.toml")
     app = root / "app"
     app.mkdir()
-    shutil.copy2("/bin/true", app / "work")
+    if split:
+        subprocess.run(["cc", "-O2", ROOT / "native/startup_probe.c", "-o", app / "work"], check=True)
+    else:
+        shutil.copy2("/bin/true", app / "work")
     command = ["/opt/app/work"]
     plans = {}
     for n in sorted({item.logical_cpus for item in CATALOG}):
@@ -40,15 +76,15 @@ def main(root, repeats):
     for iteration in range(repeats + 1):
         for n in rng.sample(list(plans), len(plans)):
             argv = plans[n].argv
-            start = time.monotonic_ns()
-            subprocess.run(argv, check=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
-            elapsed = (time.monotonic_ns() - start) / 1e6
+            sample = measure(argv, split)
             print(json.dumps(dict(iteration=iteration, cores=n, binds=argv.count("--ro-bind"),
-                                  elapsed_ms=elapsed)), flush=True)
+                                  **sample)), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=12)
+    parser.add_argument("--split", action="store_true", help="use a guest readiness marker instead of /bin/true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder), parser.parse_args().repeats)
+        main(Path(folder), args.repeats, args.split)

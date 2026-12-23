@@ -41,3 +41,12 @@ P2 was published as 1fcd516. See the [P3 audit and sustained results](docs/perfo
 Remaining qualification work requires a supported hardware GLX setup, a dedicated live-egress test environment and repeated trials under controlled host load. Keep automatic hardware fallback disabled. Do not generalize short offline runs to production application workloads.
 
 P3 regression suite passed all 181 tests in 166.269 seconds. Development paused at the P3 checkpoint.
+
+## 2026-12-23 post-P3 qualification
+
+Resumed from the P3 checkpoint. [Measurements and reproduction](docs/performance/recheck/README.md). Three startup meter tests passed. No runtime policy changes.
+
+|Priority / task|Status|Dependencies|Progress|Acceptance criteria|Evidence or benchmark|Blocker / next check|
+|---|---|---|---|---|---|---|
+|P0 startup attribution|Timing split measured|Bubblewrap and C compiler|125 guest launches including warmups|Separate readiness from exit across catalog widths|Median ready 36.98–89.57 ms, tail 1.18–1.25 ms|Isolate setup costs under fixed host load. Historical cause unresolved|
+|P2 two-job EGL|Target remains open|Render node and scope accounting|Four alternating pairs completed|At least 95% native|92.5–135.7%, three of four passed|Repeat with reserved GPU time and stable clocks|
