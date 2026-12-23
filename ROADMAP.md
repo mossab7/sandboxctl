@@ -127,3 +127,19 @@ providers. A clean AppImage import also passed. All 209 tests passed in
 Remaining limitations include unavailable Electron safeStorage and unsupported
 in-place updates. Account sign-in, game startup and offline startup remain
 unverified with this build.
+
+## 2026-12-23 — P0 Launcher 2 login initiation
+
+Fixed the pending-login secure storage failure. Launcher 2 now starts an
+instance-local D-Bus session without service activation and unlocks GNOME
+Keyring in the private home. Requires D-Bus tools, GNOME Keyring, libsecret
+and a desktop Zenity prompt. No host bus or host keyring mounts were added.
+
+Acceptance passed for login initiation. The online disposable Wi-Fi test
+used a test passphrase, encrypted pending state and reached the visible
+Google Accounts page in private Chrome. Tested the masked confirmation
+dialog separately on Xvfb. Wrong passphrase stopped the payload, and the
+correct passphrase reopened the same keyring. All 212 tests passed in
+98.690 seconds with GLX enabled. No startup cost comparison yet.
+Guest account creation, provider return including custom scheme handling,
+session restoration after successful sign-in and game launch remain unverified.

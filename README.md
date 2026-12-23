@@ -44,6 +44,29 @@ private copy per managed version, shared read-only across instances. An
 extracted AppDir alone can stall on the splash screen. To upgrade, import
 the new AppImage through Settings. In-place self-updates are unsupported.
 
+## Launcher 2 sign-in
+
+When you launch a sandbox for the first time, AppSBX asks you to create
+and confirm a **unique sandbox passphrase**. Use it again each time you
+launch that instance. Keep it safe. Losing it can mean losing access to
+saved sessions and guest accounts. Never reuse a Linux or account password.
+The separate Linux network authorization dialog still uses your usual
+system authentication.
+
+Launcher 2 needs encrypted storage even to begin login. Each instance runs
+a private D-Bus session and GNOME Keyring inside Bubblewrap. A host Zenity
+dialog sends the dedicated passphrase through standard input. The guest
+helper consumes it before starting Electron. The sandbox receives no host
+keyring or desktop bus socket. Treat all programs in one sandbox as sharing
+its unlocked keyring. The keyring persists under the instance home. No
+change to your existing identity is required.
+
+On Debian/Ubuntu, older installations may need `gnome-keyring`, `dbus`,
+`libsecret-1-0` and `zenity`. The desktop launch path requires a display.
+The Wi-Fi test reached the Google sign-in page in the private browser.
+Completing authorization and returning through a `zaap:` link remain
+unverified. Host protocol registration stays disabled.
+
 ## Online mode and graphics
 
 The GUI uses the selected IPv4 route and hardware graphics by default. In Settings, use **Test GLX** to check acceleration. Run `python3 -m appsbx.diagnostic --network-install` to verify the installed helper files. To check hardware GLX and a verified TLS connection from one disposable guest, run `python3 -m appsbx.diagnostic --online wifi --graphics glx`. See [requirements, results and upgrade notes](docs/DIAGNOSTIC.md#live-selected-egress-verification).

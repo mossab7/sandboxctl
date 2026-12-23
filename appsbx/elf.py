@@ -856,6 +856,8 @@ def prepare_runtime_bundle(
     if display_backend == "xvfb" and display_executable is None:
         raise ELFError("display backend xvfb requested, but /usr/bin/Xvfb is not installed")
     browser_executable = _private_browser_source() if url_broker else None
+    modern = app_root / "ankama-launcher-2"
+    private_keys = modern.is_file() and modern.samefile(entrypoint)
     key = _bundle_key(entrypoint)
     display_key = "nodisplay" if display_backend == "none" else display_backend
     if display_backend == "xvfb":
@@ -865,6 +867,8 @@ def prepare_runtime_bundle(
     gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
     broker_key = "browser" if browser_executable is not None else "nobrowser"
     trace_key = "trace" if trace_hardware else "notrace"
+    if private_keys:
+        trace_key += "-keyring2"
     bundle_root = state_dir / f"runtime-v{BUNDLE_VERSION}-{key}-{game_key}-{display_key}-{gpu_key}-{broker_key}-{trace_key}-disk{synthetic_disk_mb}"
     manifest = bundle_root / "manifest.json"
     if manifest.exists():
@@ -936,6 +940,21 @@ def prepare_runtime_bundle(
             raise ELFError(f"required runtime helper is unavailable: {shell}")
         _stage_host_path(shell_source, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
         queue.append(shell_source)
+        if private_keys:
+            from .keyring import BUS_CONFIG, START
+            for name in ("dbus-daemon", "dbus-run-session", "gnome-keyring-daemon", "dbus-send"):
+                tool = _display_helper_source(Path("/usr/bin") / name)
+                if tool is None:
+                    raise ELFError(f"Launcher 2 requires {name}")
+                _stage_host_path(tool, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
+                queue.append(tool)
+            secret = _find_system_library("libsecret-1.so.0")
+            if secret is None:
+                raise ELFError("Launcher 2 requires libsecret")
+            _stage_host_path(secret, temporary, staged, store=store)
+            queue.append(secret)
+            (temporary / "usr/bin/appsbx-session.conf").write_text(BUS_CONFIG)
+            (temporary / "usr/bin/appsbx-keyring").write_text(START)
         # procps reads the PID namespace's own procfs. Never mount host /proc.
         for tool in (Path("/usr/bin/ps"), Path("/usr/bin/sleep")):
             source = _display_helper_source(tool)

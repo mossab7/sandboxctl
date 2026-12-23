@@ -36,6 +36,7 @@ class LaunchPlan:
     limits: Limits = Limits()
     cpu_mount_start: int | None = None
     cpu_count: int = 0
+    keyring: tuple[str, Path] | None = None
 
 
 CPU_ROOT = "/sys/devices/system/cpu"
@@ -294,6 +295,14 @@ def prepare_plan(
         argv.extend(["--dir", "/tmp/.X11-unix", "--bind", str(socket_dir), "/tmp/.X11-unix"])
     profile_home = ensure_profile_home(identity).resolve()
     runtime_root = runtime_bundle.root
+    modern = app_root / "ankama-launcher-2"
+    keyring = None
+    if modern.is_file() and modern.samefile(app_root / app_command[0].removeprefix("/opt/app/")):
+        if not (runtime_root / "usr/bin/appsbx-keyring").is_file():
+            raise ValueError("Private keyring helper missing from Launcher 2 runtime")
+        keyring = (identity.profile_name, profile_home)
+        app_command = ["/usr/bin/dbus-run-session", "--config-file=/usr/bin/appsbx-session.conf",
+                       "--", "/bin/sh", "/usr/bin/appsbx-keyring", *app_command]
     pixbuf_caches = sorted(runtime_root.glob("usr/lib*/**/gdk-pixbuf-2.0/*/loaders.cache"))
     if len(pixbuf_caches) > 1:
         raise ValueError("runtime bundle has ambiguous GDK-pixbuf loader caches")
@@ -456,6 +465,7 @@ def prepare_plan(
         network_mode=network_mode,
         runtime_root=runtime_root,
         network_plan=network_plan,
+        keyring=keyring,
     )
 
 
@@ -638,12 +648,19 @@ def _execute(plan: LaunchPlan, vnc_service=None) -> int:
         environment = _minimal_host_env()
         if plan.limits.enabled():
             environment["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+        from .keyring import prompt
+        password = prompt(*plan.keyring) if plan.keyring else None
         process = subprocess.Popen(
             command, env=environment, pass_fds=(),
+            stdin=subprocess.PIPE if password else None,
             # sudo must retain the foreground terminal for password prompts.
             # Direct and pkexec launches still receive an independent session.
             start_new_session=not sudo_cli,
         )
+        if password:
+            with process.stdin as pipe:
+                pipe.write(password + b"\n")
+            del password
         signal.signal(signal.SIGTERM, stop_child_on_parent_termination)
         signal.signal(signal.SIGINT, stop_child_on_parent_termination)
         if vnc_service is not None:
