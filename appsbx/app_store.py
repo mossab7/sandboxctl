@@ -277,8 +277,14 @@ class ApplicationStore:
             else:
                 raise ProfileError("select an extracted AppDir or an AppImage file")
             executable = staged / "zaap"
+            # Launcher 2 changed its binary name. Keep both names in the
+            # private copy without modifying the source or running AppRun.
+            if not executable.exists() and not executable.is_symlink():
+                modern = staged / "ankama-launcher-2"
+                if not modern.is_symlink() and modern.is_file() and os.access(modern, os.X_OK):
+                    os.link(modern, executable, follow_symlinks=False)
             if not executable.is_file() or executable.is_symlink() or not os.access(executable, os.X_OK):
-                raise ProfileError("selected launcher has no executable zaap file")
+                raise ProfileError("selected launcher needs an executable zaap or ankama-launcher-2 file")
             self._tighten_tree(staged)
             digest = _sha256(executable)[:24]
             target_name = f"zaap-{digest}"

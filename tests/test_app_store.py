@@ -11,6 +11,32 @@ from appsbx.profile import ProfileError
 
 
 class ApplicationStoreTests(unittest.TestCase):
+    def test_launcher_v2_stages_private_compatible_entrypoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "app"
+            source.mkdir()
+            binary = source / "ankama-launcher-2"
+            binary.write_bytes(b"launcher")
+            binary.chmod(0o755)
+            store = ApplicationStore(root / "state")
+            staged = store.stage_launcher(source)
+            self.assertEqual(store.launcher_root(), staged)
+            self.assertTrue((staged / "zaap").samefile(staged / binary.name))
+            self.assertFalse((staged / "zaap").samefile(binary))
+            self.assertFalse((source / "zaap").exists())
+
+    def test_launcher_v2_rejects_linked_entrypoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "app"
+            source.mkdir()
+            binary = source / "other"
+            binary.touch(mode=0o755)
+            (source / "ankama-launcher-2").symlink_to("other")
+            with self.assertRaises(ProfileError):
+                ApplicationStore(root / "state").stage_launcher(source)
+
     def test_storage_admission_and_interrupted_copy(self):
         import errno
         from types import SimpleNamespace

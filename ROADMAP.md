@@ -107,3 +107,7 @@ The live test used one disposable guest. Authentication, sustained gameplay, con
 ### Native desktop startup
 
 Fixed Debian X11 startup after the installed Qt XCB plugin failed to load libxcb-cursor.so.0. The minimal and full apt plans include libxcb-cursor0. Host diagnostics check the shared library and a separate subprocess test loads the native XCB plugin when DISPLAY is available. Nine installer and six desktop tests passed. The installed appsbx-gui command opened a visible 1180 × 760 window on X11.
+
+### Launcher 2 compatibility
+
+The managed store accepts the new ankama-launcher-2 executable and creates a private hard link named zaap for existing launch commands. Verified selection and the managed digest on a 0.16.2.6425 AppImage. All 18 store tests passed, including source independence and rejection of a linked entrypoint. The new launcher was not executed. Sign-in and game compatibility remain unverified.
