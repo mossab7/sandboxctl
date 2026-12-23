@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import secrets
+import stat
 import shutil
 import tempfile
 import subprocess
@@ -17,6 +18,26 @@ from .identity import ensure_identity, _new_identity, _materialize_generated_ide
 from .profile import load_profile
 from .resources import Limits, add_limits, requested_limits
 from .runtime import execute, prepare_plan
+
+
+def helper_issues(files, *, owner=0):
+    """Check the default install without invoking the helper or modifying networking."""
+    issues = []
+    for source, target, mode in files:
+        try:
+            info = target.lstat()
+        except FileNotFoundError:
+            issues.append(f"{target} missing")
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            issues.append(f"{target} expected regular file")
+        elif info.st_uid != owner:
+            issues.append(f"{target} unexpected owner")
+        elif stat.S_IMODE(info.st_mode) != int(mode, 8):
+            issues.append(f"{target} unexpected permissions (expected {mode})")
+        elif info.st_size != source.stat().st_size or target.read_bytes() != source.read_bytes():
+            issues.append(f"{target} differs from {source.name}")
+    return issues
 
 
 def check_profile(path: Path) -> HardwareProfile:
@@ -199,6 +220,8 @@ def check_graphics(root: Path, hardware: HardwareProfile | None, backend: str) -
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--network-install", action="store_true",
+                        help="compare the default installed helper files with this checkout without launching them")
     parser.add_argument("--profile", type=Path, help="hardware JSON or identity.json")
     parser.add_argument("--processes", action="store_true", help="verify PID namespace using ps")
     parser.add_argument("--isolation", action="store_true", help="launch two disposable stub guests")
@@ -209,8 +232,14 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     print(f"PASS catalog loaded ({len(CATALOG)} configurations)", flush=True)
     try:
+        if args.network_install:
+            from .install import PROJECT_ROOT, helper_files
+            issues = helper_issues(helper_files(PROJECT_ROOT))
+            if issues:
+                raise ValueError("; ".join(issues))
+            print("PASS default network helper files match this checkout")
         limits = requested_limits(args)
-        if limits.enabled() and (not args.workload or args.graphics or args.isolation or args.processes):
+        if limits.enabled() and (not args.workload or args.graphics or args.isolation or args.processes or args.network_install):
             raise ValueError("limits require --workload alone")
         hardware = check_profile(args.profile) if args.profile else None
         if hardware:

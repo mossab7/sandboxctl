@@ -62,3 +62,7 @@ The [paired experiment](docs/performance/mounts/README.md) held an offline profi
 |P2 offline CPU mounts|Implemented and verified|Fixed-profile attribution 2e7e58c, private temporary storage|One read-only CPU directory per offline execution, lifecycle and fixture runners updated|Lower median launch time including cleanup at every tested width, preserve file contents and isolation|[24 pairs per profile](docs/performance/mounts/README.md#paired-results), 8.63–70.18 ms saved. 186 tests passed in 73.016 s|SIGKILL of controller may leave temporary data. Real-network path unchanged. Desktop and controlled EGL qualification remain open.|
 
 Two concurrent hardware EGL guests passed the grouped launch smoke test. The native headless runner also passed. The fixture test recorded +1.49 ms median across 21 pairs. These checks do not close the outstanding graphics throughput or large fixture memory targets.
+
+### P3 network deployment readiness
+
+Read-only check implemented using the installer manifest. Acceptance required identifying missing, linked, permission-mismatched and outdated files without invoking privileged code. Two new tests passed. The [diagnostic](docs/DIAGNOSTIC.md#network-installation-readiness) found the scope helper absent and the installed network helper different on 23 December. Live egress remains blocked pending a dedicated environment with the matching deployment. No host routes, helper files or policies changed.

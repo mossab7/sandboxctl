@@ -82,3 +82,7 @@ See the [system fixture and guest observations](SYSTEM-FIXTURE.md) for service, 
 Run `python3 -m appsbx.diagnostic --graphics xvfb-glx` for an offline Mesa software context on a private Xvfb screen. This checks direct rendering, verifies that the renderer reports software operation and reads back two colors. It needs Xvfb, Mesa swrast, GLX and the existing graphics probe build dependencies. It does not need a render node or a host display.
 
 For a native X11 client in a supported AppDir, use `--mode stub --display xvfb --software-glx` on `sandboxctl run`. This option preserves the supplied client arguments, omits Electron-specific flags and leaves automatic browser staging off. A separate bundle key keeps the software driver out of strict hardware bundles. The option is incompatible with hardware mode, host displays, VNC and real networking. Xvfb is an offscreen display. The ordinary software option for Electron remains available separately.
+
+## Network installation readiness
+
+Run `python3 -m appsbx.diagnostic --network-install` to compare the three default installed files with the installer manifest in this checkout. This checks regular files, root ownership, exact modes and byte equality. It makes no network requests, runs no privileged commands and installs nothing. A mismatch indicates a deployment difference. A pass does not certify the checkout, authorization, live routing or teardown. Custom helper overrides are outside this check.

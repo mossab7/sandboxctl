@@ -265,12 +265,18 @@ def write_launchers(root: Path, state_dir: Path, *, dry_run: bool = False,
     return [launcher, desktop]
 
 
+def helper_files(root: Path) -> list[tuple[Path, Path, str]]:
+    return [
+        (root / "appsbx/resources.py", Path("/usr/libexec/appsbx-scope.py"), "0644"),
+        (root / "appsbx/network_helper.py", HELPER_DESTINATION, "0755"),
+        (root / "appsbx/network.py", HELPER_NETWORK_DESTINATION, "0644"),
+    ]
+
+
 def install_helper(root: Path, *, dry_run: bool = False) -> list[list[str]]:
     commands = [
-        ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0644",
-         str(root / "appsbx/resources.py"), "/usr/libexec/appsbx-scope.py"],
-        ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0755", str(root / "appsbx/network_helper.py"), str(HELPER_DESTINATION)],
-        ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", "0644", str(root / "appsbx/network.py"), str(HELPER_NETWORK_DESTINATION)],
+        ["sudo", "install", "-D", "-o", "root", "-g", "root", "-m", mode, str(src), str(dest)]
+        for src, dest, mode in helper_files(root)
     ]
     if not dry_run:
         for command in commands:
