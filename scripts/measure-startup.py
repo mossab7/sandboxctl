@@ -52,7 +52,26 @@ def measure(argv, split):
     return result
 
 
-def main(root, repeats, split=False):
+def mount_cases(argv, source):
+    """Keep the launch plan intact and add only disposable benchmark data."""
+    source.mkdir(mode=0o700)
+    target = "/run/appsbx/bench"
+    files = []
+    dirs = []
+    for i in range(72):
+        path = source / str(i)
+        path.write_bytes(b"1\n")
+        files.extend(["--ro-bind", str(path), f"{target}/{i}"])
+    for i in range(48):
+        dirs.extend(["--dir", f"{target}/d{i}"])
+    pos = argv.index("--")
+    extras = {"baseline": [], "dirs": dirs, "files": files,
+              "tree": ["--ro-bind", str(source), target]}
+    return {name: argv[:pos] + ["--dir", target] + args + argv[pos:]
+            for name, args in extras.items()}
+
+
+def main(root, repeats, split=False, mounts=False):
     profile = load_profile(ROOT / "profiles/example.toml")
     app = root / "app"
     app.mkdir()
@@ -63,6 +82,8 @@ def main(root, repeats, split=False):
     command = ["/opt/app/work"]
     plans = {}
     for n in sorted({item.logical_cpus for item in CATALOG}):
+        if mounts and n != 8:
+            continue
         item = next(item for item in CATALOG if item.logical_cpus == n)
         with patch("appsbx.hardware.CATALOG", (item,)):
             hardware = generate_hardware()
@@ -73,6 +94,14 @@ def main(root, repeats, split=False):
         bundle = prepare_runtime_bundle(app, command, state, artifact_store=root / "store")
         plans[n] = prepare_plan(profile, identity, app, command, "stub", bundle)
     rng = random.Random(42)
+    if mounts:
+        cases = mount_cases(plans[8].argv, root / "data")
+        for iteration in range(repeats + 1):
+            for name in rng.sample(list(cases), len(cases)):
+                argv = cases[name]
+                print(json.dumps(dict(iteration=iteration, cores=8, case=name,
+                                      binds=argv.count("--ro-bind"), **measure(argv, True))), flush=True)
+        return
     for iteration in range(repeats + 1):
         for n in rng.sample(list(plans), len(plans)):
             argv = plans[n].argv
@@ -85,6 +114,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=12)
     parser.add_argument("--split", action="store_true", help="use a guest readiness marker instead of /bin/true")
+    parser.add_argument("--mounts", action="store_true",
+                        help="compare extra directory and read-only mount costs on one 8-CPU plan using the split probe")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder), args.repeats, args.split)
+        main(Path(folder), args.repeats, args.split or args.mounts, args.mounts)

@@ -50,3 +50,7 @@ Resumed from the P3 checkpoint. [Measurements and reproduction](docs/performance
 |---|---|---|---|---|---|---|
 |P0 startup attribution|Timing split measured|Bubblewrap and C compiler|125 guest launches including warmups|Separate readiness from exit across catalog widths|Median ready 36.98–89.57 ms, tail 1.18–1.25 ms|Isolate setup costs under fixed host load. Historical cause unresolved|
 |P2 two-job EGL|Target remains open|Render node and scope accounting|Four alternating pairs completed|At least 95% native|92.5–135.7%, three of four passed|Repeat with reserved GPU time and stable clocks|
+
+### P0 fixed-profile attribution complete
+
+The [paired experiment](docs/performance/mounts/README.md) held an offline profile fixed for 32 measured rounds. Adding 72 file mounts cost 50.17 ms versus 0.93 ms for one directory. P2 can now test grouping private files, counting preparation and verifying the read-only boundary. The historical profiles remain unknown.
