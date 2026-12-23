@@ -32,13 +32,15 @@ static int pixels(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
+    long seconds = argc == 5 ? strtol(argv[4], NULL, 10) : 0;
+    if (seconds < 0 || seconds > 600) return 2;
     long workers = strtol(argv[1], NULL, 10);
     long mib = strtol(argv[2], NULL, 10);
     long kib = strtol(argv[3], NULL, 10);
     if (workers < 1 || workers > 16 || mib < workers || mib > 64 ||
         kib < 1 || kib > 1024) return 2;
-    alarm(30);
+    alarm(30 + seconds);
     size_t bytes = mib * 1048576u, io = kib * 1024u;
     unsigned char *buf = malloc(bytes);
     if (!buf) return 10;
@@ -59,6 +61,11 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < io; ++i) if (buf[i] != 0x5a) return 23;
     free(buf);
     if (!pixels()) return 30;
+    for (long i = 0; i < seconds; ++i) {
+        sleep(1);
+        if (!pixels()) return 31;
+    }
+    if (seconds) printf("PASS %ld additional X11 reconnects and readbacks\n", seconds);
     puts("PASS guest threads, memory, private I/O and X11 pixels");
     return 0;
 }

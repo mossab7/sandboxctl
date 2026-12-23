@@ -154,7 +154,8 @@ def workload_size(hw: HardwareProfile) -> tuple[int, int, int]:
     return workers, memory, min(hw.disk_size_mb // 1024, 1024)
 
 
-def check_workload(root: Path, hardware: HardwareProfile | None, limits: Limits = Limits()) -> None:
+def check_workload(root: Path, hardware: HardwareProfile | None, limits: Limits = Limits(),
+                   soak_seconds: int = 0) -> None:
     project = Path(__file__).resolve().parents[1]
     profile = load_profile(project / "profiles/example.toml")
     app = root / "app"
@@ -169,6 +170,8 @@ def check_workload(root: Path, hardware: HardwareProfile | None, limits: Limits 
     workers, memory, io = workload_size(hw)
     print(f"RUN {hw.catalog_id} workers={workers} memory={memory}MiB file={io}KiB", flush=True)
     command = ["/opt/app/workload", str(workers), str(memory), str(io)]
+    if soak_seconds:
+        command.append(str(soak_seconds))
     bundle = prepare_runtime_bundle(app, command, identity.state_dir, "xvfb", hw.disk_size_mb)
     display = create_private_display(identity.state_dir)
     try:
@@ -226,12 +229,16 @@ def main(argv=None) -> int:
     parser.add_argument("--processes", action="store_true", help="verify PID namespace using ps")
     parser.add_argument("--isolation", action="store_true", help="launch two disposable stub guests")
     parser.add_argument("--workload", action="store_true", help="run a bounded guest workload with Xvfb")
+    parser.add_argument("--soak-seconds", type=int, default=0,
+                        help="with --workload, reconnect and check private X11 pixels each second (1 to 600)")
     parser.add_argument("--graphics", choices=("glx", "egl", "gles", "xvfb-glx"),
                         help="test hardware or private software GLX, host display only for glx")
     add_limits(parser)
     args = parser.parse_args(argv)
     print(f"PASS catalog loaded ({len(CATALOG)} configurations)", flush=True)
     try:
+        if args.soak_seconds and (not args.workload or not 1 <= args.soak_seconds <= 600):
+            raise ValueError("--soak-seconds requires --workload and a duration from 1 to 600")
         if args.network_install:
             from .install import PROJECT_ROOT, helper_files
             issues = helper_issues(helper_files(PROJECT_ROOT))
@@ -246,7 +253,7 @@ def main(argv=None) -> int:
             print("PASS hardware profile")
         if args.workload:
             with tempfile.TemporaryDirectory() as directory:
-                check_workload(Path(directory), hardware, limits)
+                check_workload(Path(directory), hardware, limits, args.soak_seconds)
         if args.graphics:
             with tempfile.TemporaryDirectory() as directory:
                 check_graphics(Path(directory), hardware, args.graphics)

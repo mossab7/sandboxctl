@@ -858,6 +858,8 @@ def prepare_runtime_bundle(
     browser_executable = _private_browser_source() if url_broker else None
     key = _bundle_key(entrypoint)
     display_key = "nodisplay" if display_backend == "none" else display_backend
+    if display_backend == "xvfb":
+        display_key += "-reconnect"  # Older wrappers exit on the last client disconnect.
     if software_glx:
         display_key += "-swrast"
     gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
@@ -1191,7 +1193,7 @@ esac
 log=/tmp/appsbx-xvfb.log
 mkdir -p /tmp/.X11-unix
 chmod 0700 /tmp/.X11-unix
-/usr/bin/Xvfb "$display" -screen 0 1280x720x24 -nolisten tcp -ac -noreset -terminate >"$log" 2>&1 &
+/usr/bin/Xvfb "$display" -screen 0 1280x720x24 -nolisten tcp -ac -noreset >"$log" 2>&1 &
 server=$!
 cleanup() {
     kill "$server" 2>/dev/null || true

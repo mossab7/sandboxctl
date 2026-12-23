@@ -86,3 +86,7 @@ For a native X11 client in a supported AppDir, use `--mode stub --display xvfb -
 ## Network installation readiness
 
 Run `python3 -m appsbx.diagnostic --network-install` to compare the three default installed files with the installer manifest in this checkout. This checks regular files, root ownership, exact modes and byte equality. It makes no network requests, runs no privileged commands and installs nothing. A mismatch indicates a deployment difference. A pass does not certify the checkout, authorization, live routing or teardown. Custom helper overrides are outside this check.
+
+## Private display reconnects
+
+Run `python3 -m appsbx.diagnostic --workload --soak-seconds 120`. The workload closes its only X11 connection and opens a new one each second. Every connection paints a pixmap and reads back two pixels. The optional duration is bounded at 600 seconds. The private Xvfb wrapper now keeps the display available between clients while the sandbox lives. Termination of the PID namespace ends the server. Only Xvfb bundles use the new cache key.

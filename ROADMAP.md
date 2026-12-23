@@ -73,3 +73,7 @@ Read-only check implemented using the installer manifest. Acceptance required id
 |---|---|---|---|---|---|---|
 |P1 snapshot scale|Measured, partial|User scopes, offline wc guest|Five shuffled trials per size through 100,000 rows|Added 5 MiB and 20 ms budgets|[Scale results](docs/performance/qualification/README.md). At 1,000 rows +0.289 MiB and +15 ms, maximum size +18.629 MiB and +1,000 ms|Full export exceeds both at maximum size. Avoid eager expansion for summary consumers|
 |P2 sustained two-job EGL|Measured, variable|Grouped execution and render node|Eight 15-second batches|95% native|[Paired results](docs/performance/qualification/README.md#two-job-hardware-egl). Median 98.3%, range 88.6–107.4%|Reserved GPU time unavailable. Hardware GLX still fails stage 12|
+
+### P3 private display reconnect fix
+
+The two-second regression failed before the fix. Both longer attempts returned status 31 on reconnect. The Xvfb wrapper now permits temporary gaps with zero clients and keeps TCP disabled. Two parallel offline guests each completed [120 reconnects and readbacks](docs/performance/qualification/reconnect.log) and verified private files. No user Xvfb process remained afterwards. [Reproduction](docs/DIAGNOSTIC.md#private-display-reconnects). This checks server lifetime and leaves a full game-session soak open.

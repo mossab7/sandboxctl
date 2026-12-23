@@ -55,3 +55,16 @@ class ProcessTests(unittest.TestCase):
     def test_guest_process_listing(self):
         from appsbx.diagnostic import main
         self.assertEqual(main(["--processes"]), 0)
+
+
+class PrivateDisplayLifetimeTests(unittest.TestCase):
+    @unittest.skipUnless(Path("/usr/bin/Xvfb").is_file() and Path("/usr/include/X11/Xlib.h").is_file(),
+                         "requires Xvfb and X11 development headers")
+    def test_reconnect_after_last_client_leaves(self):
+        from appsbx.diagnostic import main
+        self.assertEqual(main(["--workload", "--soak-seconds", "2"]), 0)
+
+    def test_soak_requires_bounded_workload(self):
+        from appsbx.diagnostic import main
+        self.assertEqual(main(["--soak-seconds", "2"]), 1)
+        self.assertEqual(main(["--workload", "--soak-seconds", "601"]), 1)

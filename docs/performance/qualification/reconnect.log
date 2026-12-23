@@ -1,0 +1,10 @@
+PASS catalog loaded (320 configurations)
+RUN hp-elitedesk-800-g6 workers=16 memory=64MiB file=976KiB
+PASS 120 additional X11 reconnects and readbacks
+PASS guest threads, memory, private I/O and X11 pixels
+PASS host verification of private file
+PASS catalog loaded (320 configurations)
+RUN dell-latitude-5420 workers=8 memory=32MiB file=976KiB
+PASS 120 additional X11 reconnects and readbacks
+PASS guest threads, memory, private I/O and X11 pixels
+PASS host verification of private file
