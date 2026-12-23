@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,49 @@ from appsbx.runtime import execute, prepare_plan
 
 
 class LauncherKeyringTests(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in
+                            ("zenity", "xdotool", "xvfb-run", "xauth")), "requires desktop test tools")
+    def test_dialog_in_gui_c_locale(self):
+        # Run the actual prompt on a private display with the GUI's minimal locale.
+        script = """
+import subprocess, tempfile
+from pathlib import Path
+from appsbx.keyring import prompt
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    file = home / ".local/share/keyrings/login.keyring"
+    file.parent.mkdir(parents=True)
+    file.touch()
+    driver = subprocess.Popen(["xdotool", "search", "--sync", "--onlyvisible",
+                               "--name", "AppSBX", "windowfocus", "key", "Escape"])
+    try:
+        try:
+            prompt("zaap-1-i2", home)
+        except ValueError as exc:
+            assert "cancelled" in str(exc), exc
+        else:
+            raise AssertionError("expected cancel")
+        assert driver.wait(timeout=2) == 0
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+        driver.wait()
+"""
+        result = subprocess.run(
+            ["xvfb-run", "-a", "timeout", "8", sys.executable, "-c", script],
+            cwd=Path(__file__).resolve().parents[1],
+            env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"},
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @patch("appsbx.keyring.subprocess.run")
+    def test_dialog_failure_is_not_cancellation(self, run):
+        run.return_value = subprocess.CompletedProcess([], 255, b"")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "Zenity.*255"):
+                prompt("example", Path(tmp))
+
     @patch("appsbx.keyring.subprocess.run")
     def test_prompt_confirmation_and_existing_keyring(self, run):
         with tempfile.TemporaryDirectory() as tmp:

@@ -143,3 +143,12 @@ correct passphrase reopened the same keyring. All 212 tests passed in
 98.690 seconds with GLX enabled. No startup cost comparison yet.
 Guest account creation, provider return including custom scheme handling,
 session restoration after successful sign-in and game launch remain unverified.
+
+## 2026-12-23 — P0 GUI passphrase dialog
+
+Fixed Zenity 3.44 rejecting a non-ASCII title under the GUI's C locale.
+Exit 255 now reports a dialog error. Exit 1 still indicates cancellation.
+Both regression checks failed before the change and passed afterward.
+Verified creation, confirmation and unlock on the installed copy with
+a disposable passphrase under Xvfb. All 214 tests passed in 96.110 seconds
+with GLX enabled. Completing account authorization still requires user sign-in.

@@ -43,14 +43,17 @@ def prompt(profile: str, home: Path) -> bytes:
     def ask(action):
         dialog = subprocess.run(
             ["/usr/bin/zenity", "--entry", "--hide-text", "--no-markup",
-             f"--title=AppSBX · {profile}",
+             # The GUI uses LC_ALL=C. Zenity rejects non-ASCII arguments there.
+             f"--title=AppSBX - {profile}",
              f"--text={action} sandbox-only passphrase for {profile}.\n"
              "Use a unique passphrase for this sandbox. Keep it for future launches.\n"
              "Never enter your Linux, Google or Ankama password here."],
             stdout=subprocess.PIPE, check=False,
         )
-        if dialog.returncode:
+        if dialog.returncode == 1:
             raise ValueError("Sandbox keyring unlock cancelled")
+        if dialog.returncode:
+            raise ValueError(f"Zenity keyring dialog failed (exit {dialog.returncode})")
         password = dialog.stdout.removesuffix(b"\n")
         if not password or len(password) > 1024 or b"\n" in password or b"\0" in password:
             raise ValueError("A non-empty sandbox passphrase is required")
