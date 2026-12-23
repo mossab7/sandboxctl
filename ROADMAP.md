@@ -81,3 +81,7 @@ The two-second regression failed before the fix. Both longer attempts returned s
 ### Desktop redesign and integration
 
 Implemented in PySide6 with a bundled vector illustration, window-local themes, responsive navigation, sandbox management and asynchronous file-copy progress. Dependency and isolation requirements remain unchanged. Acceptance covered actual offscreen application windows, persisted theme and records, missing routes, search, launch dispatch, error recovery and storage progress. All 195 integrated tests passed in 95.246 seconds. The [desktop comparison](docs/desktop/README.md) contains screenshots, measurement conditions and results. Live authorization and the actual game session require the separate deployment checks described above.
+
+### 23 December review checkpoint
+
+[How AppSBX works, performance evidence and remaining gaps](docs/APPSBX-REPORT.md). The desktop landed in fc30991. The current review closes with partial results for maximum fixture size and sustained graphics. The live-network deployment, accelerated desktop and representative game session remain unverified. The default is still Bubblewrap. No MicroVM or gVisor integration was made.

@@ -1,6 +1,6 @@
 # AppSBX
 
-[Desktop tour and screenshots](docs/desktop/README.md)
+[How AppSBX works and remaining gaps](docs/APPSBX-REPORT.md) · [Desktop tour and screenshots](docs/desktop/README.md)
 
 AppSBX downloads the official Ankama Launcher, then launches it in separate Linux sandbox
 profiles. Each realm has its own private application state, persistent
@@ -87,6 +87,6 @@ stub mode remains offline.
 See the [hardware capability matrix](docs/HARDWARE-CAPABILITIES.md) and [diagnostic commands](docs/DIAGNOSTIC.md). Do not copy browser
 profiles, credentials, or game files directly between realms.
 
-See the [AppSBX gap report](docs/APPSBX-GAP-REPORT.md) for current limits and the [process and storage checks](docs/DIAGNOSTIC.md#process-listing) for operator instructions.
+See the [AppSBX gap report](docs/APPSBX-GAP-REPORT.md) for historical limits and the [process and storage checks](docs/DIAGNOSTIC.md#process-listing) for operator instructions.
 
 [Development roadmap](ROADMAP.md) · [Runtime and graphics measurements](docs/performance/p2/README.md) · [Isolation and sustained tests](docs/performance/p3/README.md) · [Offline startup optimization](docs/performance/mounts/README.md)
