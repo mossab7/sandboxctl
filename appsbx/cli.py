@@ -34,7 +34,7 @@ PROFILES = PROJECT_ROOT / "profiles"
 STATE = state_root()
 
 
-def _gpu_flags(mode: str) -> list[str]:
+def _gpu_flags(mode: str, *, launcher2: bool = False) -> list[str]:
     """Return optional Chromium flags; auto mode deliberately adds none."""
     if mode == "auto":
         return []
@@ -45,6 +45,9 @@ def _gpu_flags(mode: str) -> list[str]:
             "--disable-accelerated-2d-canvas",
         ]
     if mode == "hardware":
+        if launcher2:
+            return ["--use-gl=angle", "--use-angle=gl", "--enable-gpu-rasterization",
+                    "--disable-software-rasterizer"]
         # Desktop GL is the compatible path for this packaged X11-era
         # Electron build.  Refuse Chromium's silent SwiftShader fallback;
         # hardware mode must either initialize the selected render node or
@@ -209,7 +212,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         if args.mode != "stub" or args.gpu_mode != "hardware":
             raise ProfileError("--display egl requires --mode stub and --gpu-mode hardware")
     else:
-        command.extend(_gpu_flags(args.gpu_mode))
+        modern = app_root / "ankama-launcher-2"
+        launcher2 = (command[0] == "/opt/app/zaap" and modern.is_file()
+                     and (app_root / "zaap").is_file() and modern.samefile(app_root / "zaap"))
+        command.extend(_gpu_flags(args.gpu_mode, launcher2=launcher2))
         command.extend(_sandbox_compatibility_flags())
     resolv_conf = None
     if plan.definition is not None:

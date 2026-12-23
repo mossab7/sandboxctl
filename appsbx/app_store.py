@@ -265,13 +265,17 @@ class ApplicationStore:
         os.chmod(self.launchers, 0o700)
         temporary = Path(tempfile.mkdtemp(prefix=".launcher-", dir=self.launchers))
         staged = temporary / "zaap.AppDir"
+        image = temporary / "Launcher.AppImage"
+        image_info = None
         try:
             if selected.is_dir():
                 self._safe_copytree(selected, staged)
             elif selected.is_file():
                 try:
-                    inspect_appimage(selected)
-                    extract_appimage(selected, staged)
+                    # Extract the same private snapshot that Launcher 2 uses
+                    # for its startup update check, never the live download.
+                    shutil.copyfile(selected, image)
+                    image_info = extract_appimage(image, staged)
                 except (RootfsError, OSError) as exc:
                     raise ProfileError("selected file is not a supported AppImage") from exc
             else:
@@ -285,8 +289,17 @@ class ApplicationStore:
                     os.link(modern, executable, follow_symlinks=False)
             if not executable.is_file() or executable.is_symlink() or not os.access(executable, os.X_OK):
                 raise ProfileError("selected launcher needs an executable zaap or ankama-launcher-2 file")
-            self._tighten_tree(staged)
             digest = _sha256(executable)[:24]
+            modern = staged / "ankama-launcher-2"
+            if image_info and not modern.is_symlink() and modern.is_file() and executable.samefile(modern):
+                destination = staged / image.name
+                if destination.exists() or destination.is_symlink():
+                    raise ProfileError("launcher contains a reserved AppImage path")
+                image.rename(destination)
+                digest = image_info.sha256[:24]
+            elif image_info:
+                image.unlink()
+            self._tighten_tree(staged)
             target_name = f"zaap-{digest}"
             target = self.launchers / target_name
             if target.exists():

@@ -38,6 +38,12 @@ Use `--launcher /path/to/Ankama.AppImage` only as an advanced local override.
 requires `--yes` before installing system packages or the narrowly restricted
 real-network helper.
 
+For Ankama Launcher 2, choose the original **AppImage** in Settings. The
+launcher needs it for the startup update check. AppSBX keeps one additional
+private copy per managed version, shared read-only across instances. An
+extracted AppDir alone can stall on the splash screen. To upgrade, import
+the new AppImage through Settings. In-place self-updates are unsupported.
+
 ## Online mode and graphics
 
 The GUI uses the selected IPv4 route and hardware graphics by default. In Settings, use **Test GLX** to check acceleration. Run `python3 -m appsbx.diagnostic --network-install` to verify the installed helper files. To check hardware GLX and a verified TLS connection from one disposable guest, run `python3 -m appsbx.diagnostic --online wifi --graphics glx`. See [requirements, results and upgrade notes](docs/DIAGNOSTIC.md#live-selected-egress-verification).

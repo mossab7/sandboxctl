@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from appsbx.rootfs import AppImageInfo
 
 from appsbx.app_store import ApplicationStore, OFFICIAL_LAUNCHER_URL
 from appsbx.profile import ProfileError
@@ -25,6 +27,25 @@ class ApplicationStoreTests(unittest.TestCase):
             self.assertTrue((staged / "zaap").samefile(staged / binary.name))
             self.assertFalse((staged / "zaap").samefile(binary))
             self.assertFalse((source / "zaap").exists())
+
+    def test_launcher_v2_keeps_private_update_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "download.AppImage"
+            source.write_bytes(b"original")
+            store = ApplicationStore(root / "state")
+
+            def extract(image, destination):
+                self.assertNotEqual(image, source)
+                destination.mkdir()
+                (destination / "ankama-launcher-2").touch(mode=0o755)
+                return AppImageInfo(8, "a" * 64, 0)
+
+            with patch("appsbx.app_store.extract_appimage", side_effect=extract):
+                staged = store.stage_launcher(source)
+            source.write_bytes(b"changed")
+            self.assertEqual((staged / "Launcher.AppImage").read_bytes(), b"original")
+            self.assertEqual(store.launcher_root(), staged)
 
     def test_launcher_v2_rejects_linked_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmp:

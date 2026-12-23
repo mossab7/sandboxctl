@@ -307,6 +307,9 @@ def prepare_plan(
     # generated reports; mountinfo exposure remains a documented residual until
     # the pinned minimal-rootfs backend is implemented.
     argv.extend(["--ro-bind", str(app_root), "/opt/app"])
+    image = app_root / "Launcher.AppImage"
+    if not image.is_symlink() and image.is_file():
+        argv.extend(["--setenv", "APPIMAGE", "/opt/app/Launcher.AppImage"])
     if host_display is not None:
         for source, destination in host_display.mounts:
             argv.extend(["--ro-bind", str(source), destination])
@@ -338,7 +341,7 @@ def prepare_plan(
         # exec and is inherited by Electron/Dofus child processes.
         *([] if trace_payload else ["--setenv", "LD_PRELOAD", f"/usr/lib/appsbx/{GUARD_NAME}"]),
         "--setenv", "APPSBX_UNAME_NODENAME", identity.hostname,
-        "--setenv", "APPSBX_UNAME_RELEASE", "appsbx-synthetic",
+        "--setenv", "APPSBX_UNAME_RELEASE", "6.8.0-appsbx-synthetic",
         "--setenv", "APPSBX_UNAME_VERSION", "#1 SMP appsbx",
         "--setenv", "APPSBX_UNAME_MACHINE", "x86_64",
         "--setenv", "APPSBX_SYSINFO_TOTALRAM", str(identity.ram_mb * 1024 * 1024),

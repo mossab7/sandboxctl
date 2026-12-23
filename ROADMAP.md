@@ -111,3 +111,19 @@ Fixed Debian X11 startup after the installed Qt XCB plugin failed to load libxcb
 ### Launcher 2 compatibility
 
 The managed store accepts the new ankama-launcher-2 executable and creates a private hard link named zaap for existing launch commands. Verified selection and the managed digest on a 0.16.2.6425 AppImage. All 18 store tests passed, including source independence and rejection of a linked entrypoint. The new launcher was not executed. Sign-in and game compatibility remain unverified.
+
+## 2026-12-23 — P0 Launcher 2 startup
+
+Completed for the Linux 0.16.2 AppImage on Intel Iris, host X11 and Wi-Fi.
+The launcher needs a parseable OS release, ANGLE with OpenGL in hardware mode
+and the original AppImage for its update check. The managed import now keeps
+a private snapshot alongside the extracted payload, mounted read-only. This
+adds 458,050,336 bytes per managed version for the tested image.
+
+Acceptance passed. A disposable CLI instance reached login selection. The
+existing GUI profile opened a visible 1320×746 main window and retrieved login
+providers. A clean AppImage import also passed. All 209 tests passed in
+113.653 seconds with GLX enabled, including hardware pixel readback.
+Remaining limitations include unavailable Electron safeStorage and unsupported
+in-place updates. Account sign-in, game startup and offline startup remain
+unverified with this build.

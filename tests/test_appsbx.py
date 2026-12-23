@@ -580,6 +580,11 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("--use-gl=desktop", _gpu_flags("hardware"))
         self.assertIn("--disable-software-rasterizer", _gpu_flags("hardware"))
         self.assertNotIn("--disable-gpu", _gpu_flags("hardware"))
+        modern = _gpu_flags("hardware", launcher2=True)
+        self.assertIn("--use-gl=angle", modern)
+        self.assertIn("--use-angle=gl", modern)
+        self.assertIn("--disable-software-rasterizer", modern)
+        self.assertEqual(_gpu_flags("auto", launcher2=True), [])
 
     def test_sandbox_disables_unavailable_audio_output(self):
         self.assertEqual(_sandbox_compatibility_flags(), ["--disable-audio-output"])
@@ -808,6 +813,12 @@ class RuntimeTests(unittest.TestCase):
             bundle = prepare_runtime_bundle(app_root, ["/opt/app/zaap"], state)
             plan = prepare_plan(profile, identity, app_root, ["/opt/app/zaap"], "real", bundle)
             self.assertEqual(plan.pass_fds, ())
+            release = plan.argv[plan.argv.index("APPSBX_UNAME_RELEASE") + 1]
+            self.assertRegex(release, r"^\d+\.\d+\.\d+-appsbx-synthetic$")
+            self.assertNotIn("APPIMAGE", plan.argv)
+            (app_root / "Launcher.AppImage").touch()
+            plan = prepare_plan(profile, identity, app_root, ["/opt/app/zaap"], "real", bundle)
+            self.assertEqual(plan.argv[plan.argv.index("APPIMAGE") + 1], "/opt/app/Launcher.AppImage")
             self.assertEqual(len(plan.identity_files), len(identity.file_paths()))
             for destination, source in plan.identity_files.items():
                 self.assertIn(("--ro-bind", str(source), destination), zip(
