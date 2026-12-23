@@ -104,3 +104,25 @@ def _candidate(node: Path, sys_root: Path, library_roots: tuple[Path, ...]) -> G
     if library is None:
         raise GpuError(f"Mesa DRI driver is unavailable: {mesa_driver}_dri.so")
     return GpuInfo(node, kernel_driver, mesa_driver, library, sysfs_device, sysfs_render_node)
+
+
+def glx_card_metadata(gpu: GpuInfo) -> tuple[Path, str] | None:
+    """Match DRM siblings by PCI device and kernel number, never by index arithmetic."""
+    drm = gpu.sysfs_render_node.parent
+    if drm != gpu.sysfs_device / "drm":
+        raise GpuError("unexpected DRM device topology")
+    for entry in sorted(drm.glob("card*")):
+        if not re.fullmatch(r"card[0-9]+", entry.name) or entry.is_symlink():
+            continue
+        card = Path("/dev/dri") / entry.name
+        try:
+            info = card.lstat()
+        except FileNotFoundError:
+            continue
+        number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+        if (not stat.S_ISCHR(info.st_mode) or os.major(info.st_rdev) != 226
+                or os.minor(info.st_rdev) >= 64
+                or (entry / "dev").read_text().strip() != number):
+            raise GpuError("invalid primary DRM metadata source")
+        return card, number
+    return None

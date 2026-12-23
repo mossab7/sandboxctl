@@ -90,3 +90,9 @@ Run `python3 -m appsbx.diagnostic --network-install` to compare the three defaul
 ## Private display reconnects
 
 Run `python3 -m appsbx.diagnostic --workload --soak-seconds 120`. The workload closes its only X11 connection and opens a new one each second. Every connection paints a pixmap and reads back two pixels. The optional duration is bounded at 600 seconds. The private Xvfb wrapper now keeps the display available between clients while the sandbox lives. Termination of the PID namespace ends the server. Only Xvfb bundles use the new cache key.
+
+## Hardware GLX on X11
+
+On the tested Intel X11 session, the X server provided a DRI3 descriptor whose device number referred to the primary adapter. GLX could not associate that number with the selected render device. Host X11 hardware mode now supplies matching PCI metadata and a read-only, nodev mount of the corresponding primary name for stat. The render node remains the only DRM device mounted with device access. No primary metadata mount is added to offscreen EGL or private Xvfb.
+
+Run `python3 -m appsbx.diagnostic --graphics glx`. Stages 15–17 check the primary name, read-only and nodev flags, and denial of read, write and read/write opens. The GLX probe then requires a direct accelerated Mesa context and two pixel readbacks. This verifies device access by path. An authorized host X server can itself pass descriptors to clients and remains a separate trust boundary.

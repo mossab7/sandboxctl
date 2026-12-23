@@ -1,5 +1,6 @@
 """Render-only namespace policy tests. No VM package or display required."""
 from pathlib import Path
+import os
 import shutil
 import tempfile
 import unittest
@@ -48,3 +49,9 @@ class OffscreenTests(unittest.TestCase):
             for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "/dev/dri/card0"):
                 self.assertNotIn(key, plan.argv)
             self.assertEqual(plan.argv[-1], command[0])
+
+    @unittest.skipUnless(os.environ.get("APPSBX_TEST_GLX") == "1",
+                         "requires an authorized hardware X11 display")
+    def test_hardware_glx_with_primary_opens_denied(self):
+        from appsbx.diagnostic import main
+        self.assertEqual(main(["--graphics", "glx"]), 0)

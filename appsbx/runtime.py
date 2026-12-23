@@ -17,7 +17,7 @@ from .app_store import _directory, _regular
 from .display import PrivateDisplay, validate_private_display
 from .elf import RuntimeBundle, VNCBundle
 from .host_display import HostDisplay
-from .gpu import GpuInfo
+from .gpu import GpuInfo, glx_card_metadata
 from .identity import Identity, ensure_profile_home
 from .syscall_guard import GUARD_NAME
 from .network import NetworkPlan
@@ -277,6 +277,16 @@ def prepare_plan(
                               f"c{os.major(device)}:{os.minor(device)}"),
             f"/run/udev/data/c{os.major(device)}:{os.minor(device)}",
         ])
+        if host_display and any(k == "DISPLAY" for k, _ in host_display.environment):
+            metadata = glx_card_metadata(gpu_info)
+            if metadata:
+                card, number = metadata
+                # X11 DRI3 may return a primary fd. libdrm needs stat(2)
+                # for the matching name. Ordinary ro-bind sets MS_NODEV.
+                # Never use dev-bind here, even for a read-only application.
+                char = f"/sys/dev/char/{number}"
+                argv.extend(["--ro-bind", str(card), str(card), "--dir", char,
+                             "--symlink", str(gpu_info.sysfs_device), f"{char}/device"])
     if socket_dir is not None:
         # This is a per-run, owner-only directory created by display.py. It
         # contains only the sandbox's Xvfb socket; no host X11 socket is ever

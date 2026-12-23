@@ -85,3 +85,9 @@ Implemented in PySide6 with a bundled vector illustration, window-local themes, 
 ### 23 December review checkpoint
 
 [How AppSBX works, performance evidence and remaining gaps](docs/APPSBX-REPORT.md). The desktop landed in fc30991. The current review closes with partial results for maximum fixture size and sustained graphics. The live-network deployment, accelerated desktop and representative game session remain unverified. The default is still Bubblewrap. No MicroVM or gVisor integration was made.
+
+## Online readiness and desktop acceleration
+
+1. P0 hardware GLX. **Passed on Intel X11** after reproducing stage 12. The [hardware test](docs/DIAGNOSTIC.md#hardware-glx-on-x11) verified a direct accelerated context, two pixel readbacks and denial of primary device opens. Test other drivers separately.
+2. P0 online isolation. Prevent routing collisions, validate live selection, protect the host and check rollback with a local network lab.
+3. P1 deployment. Check helper versions, DNS, connectivity and teardown. Keep privileged live tests distinct from isolated lab results. Do not weaken routing or graphics policy for compatibility.

@@ -1,8 +1,12 @@
+#define _GNU_SOURCE
 // Optional Mesa hardware checks. Never count software rendering as acceleration.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #define GL_GLEXT_PROTOTYPES
 #include <GL/glx.h>
+#include <errno.h>
+#include <glob.h>
+#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <gbm.h>
 #include <stdio.h>
@@ -22,7 +26,27 @@ static int pixels(void) {
     return 0;
 }
 
+static int check_card_policy(void) {
+    glob_t cards = {0};
+    int result = glob("/dev/dri/card*", GLOB_ERR, NULL, &cards);
+    if (result == GLOB_NOMATCH) return 0;
+    if (result || cards.gl_pathc != 1) return 15;
+    const char *path = cards.gl_pathv[0];
+    struct statvfs fs;
+    if (statvfs(path, &fs) || !(fs.f_flag & ST_NODEV) || !(fs.f_flag & ST_RDONLY)) return 16;
+    int modes[] = {O_RDONLY, O_RDWR, O_WRONLY};
+    for (int i = 0; i < 3; i++) {
+        int fd = open(path, modes[i] | O_NONBLOCK | O_NOFOLLOW);
+        if (fd >= 0 || (errno != EACCES && errno != EROFS && errno != EPERM)) return 17;
+    }
+    globfree(&cards);
+    puts("PASS primary DRM metadata read-only, nodev and all device opens denied");
+    return 0;
+}
+
 static int glx_check(int software) {
+    int policy = software ? 0 : check_card_policy();
+    if (policy) return policy;
     Display *d = XOpenDisplay(NULL);
     if (!d) return 10;
     int attributes[] = {GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT, GLX_RENDER_TYPE,
