@@ -77,3 +77,7 @@ Read-only check implemented using the installer manifest. Acceptance required id
 ### P3 private display reconnect fix
 
 The two-second regression failed before the fix. Both longer attempts returned status 31 on reconnect. The Xvfb wrapper now permits temporary gaps with zero clients and keeps TCP disabled. Two parallel offline guests each completed [120 reconnects and readbacks](docs/performance/qualification/reconnect.log) and verified private files. No user Xvfb process remained afterwards. [Reproduction](docs/DIAGNOSTIC.md#private-display-reconnects). This checks server lifetime and leaves a full game-session soak open.
+
+### Desktop redesign and integration
+
+Implemented in PySide6 with a bundled vector illustration, window-local themes, responsive navigation, sandbox management and asynchronous file-copy progress. Dependency and isolation requirements remain unchanged. Acceptance covered actual offscreen application windows, persisted theme and records, missing routes, search, launch dispatch, error recovery and storage progress. All 195 integrated tests passed in 95.246 seconds. The [desktop comparison](docs/desktop/README.md) contains screenshots, measurement conditions and results. Live authorization and the actual game session require the separate deployment checks described above.
