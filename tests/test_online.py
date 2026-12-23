@@ -53,3 +53,22 @@ class RoutingTests(unittest.TestCase):
              patch.object(helper, "_run") as run, self.assertRaises(NetworkError):
             helper.run(SimpleNamespace(profile_id=54, route_table=254))
         run.assert_not_called()
+
+
+class OnlineDiagnosticTests(unittest.TestCase):
+    def test_combined_check_runs_in_one_guest(self):
+        from appsbx import diagnostic
+        with patch.object(diagnostic, "check_online") as online, \
+             patch.object(diagnostic, "check_graphics") as offline:
+            self.assertEqual(diagnostic.main(["--online","wifi","--graphics","glx"]), 0)
+            online.assert_called_once()
+            self.assertEqual(online.call_args.args[1:], ("wifi", True))
+            offline.assert_not_called()
+
+    def test_preflight_fails_before_authorization(self):
+        from appsbx import diagnostic
+        with patch.object(diagnostic, "helper_issues", return_value=["outdated"]), \
+             patch.object(diagnostic, "execute") as launch:
+            self.assertEqual(diagnostic.main(["--online","wifi"]), 1)
+            self.assertEqual(diagnostic.main(["--online","wifi","--graphics","egl"]), 1)
+            launch.assert_not_called()

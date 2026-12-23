@@ -97,3 +97,9 @@ Implemented in PySide6 with a bundled vector illustration, window-local themes, 
 Implemented routing tables 10200–10453, an explicit table handshake between controller and helper, collision checks, scoped cleanup and host-input filtering. The helper revalidates a selected gateway and drops host privileges to the invoking account. Old versions could select Linux tables 253–255 for profiles 53–55. Upgrade the helper and controller together. Do not use old cleanup commands for those profiles.
 
 Six routing checks passed, including a disposable Linux namespace lab that ran profile 54 with real nftables, DNS, TCP, NAT, loss of the selected link, a spare interface and teardown. The lab substitutes only the host account transition because the test user namespace maps one UID. The full suite with host GLX enabled passed 202 tests. All three default installed helper files matched after deployment.
+
+### P1 deployment and combined verification
+
+Installed the controller and matching privileged helpers on the test host. The [combined diagnostic](docs/DIAGNOSTIC.md#live-selected-egress-verification) passed direct hardware GLX and pixel readbacks on Intel UHD Graphics 620 alongside real Wi-Fi DNS and verified TLS 1.3 to www.ankama.com. The namespace and virtual interface were removed. The installed Settings button reported GLX verified. All 204 tests passed in 103.797 seconds with the hardware GLX test enabled.
+
+The live test used one disposable guest. Authentication, sustained gameplay, concurrent live sessions and other GPU drivers remain unverified. The disconnect and spare-route checks used private lab interfaces.

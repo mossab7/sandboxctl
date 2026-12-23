@@ -38,6 +38,12 @@ Use `--launcher /path/to/Ankama.AppImage` only as an advanced local override.
 requires `--yes` before installing system packages or the narrowly restricted
 real-network helper.
 
+## Online mode and graphics
+
+The GUI uses the selected IPv4 route and hardware graphics by default. In Settings, use **Test GLX** to check acceleration. Run `python3 -m appsbx.diagnostic --network-install` to verify the installed helper files. To check hardware GLX and a verified TLS connection from one disposable guest, run `python3 -m appsbx.diagnostic --online wifi --graphics glx`. See [requirements, results and upgrade notes](docs/DIAGNOSTIC.md#live-selected-egress-verification).
+
+**Upgrade older installations before using online profiles 53–55.** The old routing table assignments overlapped Linux system tables. Update the controller and helpers together.
+
 ## First run
 
 1. Run `appsbx-gui` and use **New sandbox** to name a realm and select its network path.

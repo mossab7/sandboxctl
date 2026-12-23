@@ -2,7 +2,7 @@
 
 23 December 2026 · Linux x86-64 · Bubblewrap backend
 
-**AppSBX can run separate application sessions with private homes and real namespace isolation.** It is ready for the tested offline workflows. A full online launcher and game session remains unqualified on this machine. The installed privileged networking components differ from this checkout and hardware GLX failed here.
+**AppSBX can run separate application sessions with private homes and real namespace isolation.** It is ready for the tested offline workflows. A full online launcher and game session remains unqualified on this machine. The installed networking components now match. A [combined online hardware test](DIAGNOSTIC.md#live-selected-egress-verification) passed over Wi-Fi with direct Intel GLX, DNS and certificate-verified TLS 1.3 to www.ankama.com.
 
 ## What happens when you click Launch
 
@@ -31,7 +31,7 @@ See the [capability matrix](HARDWARE-CAPABILITIES.md), [process semantics](PROCE
 |How much does the UI cost?|In five alternating runs per version with three sandboxes, median window construction through the first event pass fell from 1,262 to 741 ms. Desktop peak RSS increased from 74.87 to 82.61 MiB. [UI comparison](desktop/README.md)|
 |How fast is offline startup?|Across 24 paired trials per profile, grouping CPU files reduced median launch-through-cleanup time by 8.63 to 70.18 ms. Median readiness was 44.16 ms for eight logical CPUs and 55.53 ms for 32. This measured a tiny prebuilt guest. [Startup results](performance/mounts/README.md)|
 |Is compute near native?|A prior fixed-profile CPU workload reached 97.7% to 104.2% of native throughput at 1, 2, 4 and 8 jobs. Values over 100% are within run variability. [Baseline](performance/fixed/README.md)|
-|Does graphics meet 95%?|Two simultaneous offscreen EGL jobs reached a median 98.3% across four 15-second pairs. Two pairs fell below 95%. Hardware GLX failed at stage 12. [Graphics evidence](performance/qualification/README.md)|
+|Does graphics meet 95%?|Two simultaneous offscreen EGL jobs reached a median 98.3% across four 15-second pairs. Two pairs fell below 95%. The later GLX fix passed context and pixel checks. [Graphics evidence](performance/qualification/README.md)|
 |What does simulation cost?|A 1,000-record export added 15.0 ms through exit and 0.289 MiB of peak scope memory by median. At 100,000 records these rose to about 1 second and 18.63 MiB. [Scale results](performance/qualification/README.md)|
 |Does Xvfb survive idle gaps?|Two offline guests each passed 120 additional reconnects and pixel checks after fixing last-client termination. Both verified their private files. [Run log](performance/qualification/reconnect.log)|
 
@@ -39,8 +39,8 @@ See the [capability matrix](HARDWARE-CAPABILITIES.md), [process semantics](PROCE
 
 |Priority|Gap|Completion check|
 |---|---|---|
-|P0 for online use|Default installed network helper differs and the scope helper is missing. No privileged host changes were made.|Deploy the matching reviewed files on a dedicated test host. Confirm selected route and DNS, failure on disconnect, resource limits and teardown with two instances. The [installation check](DIAGNOSTIC.md#network-installation-readiness) alone cannot prove routing.|
-|P1|Host hardware GLX, graphics variance and complete desktop compatibility.|Verify a direct accelerated context and readbacks while retaining render-only permissions. Repeat with reserved GPU time. Exercise sign-in, updates and a sustained game session.|
+|P0 for online use|A single live guest passed. The disconnect test used isolated interfaces.|Qualify concurrent live instances, resource pressure and route changes on a dedicated network. The [installation check](DIAGNOSTIC.md#network-installation-readiness) alone cannot prove routing.|
+|P1|Broader driver compatibility, graphics variance and complete desktop sessions.|Repeat the hardware test on other GPUs. Repeat with reserved GPU time. Exercise sign-in, updates and a sustained game session.|
 |P1|Payload provenance and writable storage costs.|Establish authenticated publisher manifests covering every required payload before enabling digest enforcement. A local hash establishes file identity only. Test low-space update recovery with and without reflinks. [Digest inventory](APPSBX-GAP-REPORT.md#digest-inventory)|
 |P1|Large full snapshots exceed the performance targets.|Use summary queries where possible. For consumers that need every record, evaluate a versioned streaming transport against the same accounting tests and memory limits. Preserve the explicit test interface.|
 |P2|Recovery after controller death and deployment compatibility.|Test controller SIGKILL during copy and launch, verify no unrelated files are removed, and check orphaned private staging directories. Repeat the desktop tests on additional window managers and display scales.|
@@ -49,6 +49,6 @@ These are bounded functional checks. They do not establish resistance to all hos
 
 ## Verification and next deployment decision
 
-All 195 tests passed in 95.246 seconds with Qt offscreen. They include disposable offline guests, a controlled host process exclusion check, private filesystem tests, GUI interaction and recovery tests. The UI review covered [before and after screenshots](desktop/README.md), both themes and compact navigation. No production credentials were used.
+The initial desktop integration passed 195 tests with Qt offscreen. See the roadmap for the subsequent live-network and GLX results. They include disposable offline guests, a controlled host process exclusion check, private filesystem tests, GUI interaction and recovery tests. The UI review covered [before and after screenshots](desktop/README.md), both themes and compact navigation. No production credentials were used.
 
 For the next online test, start with a dedicated machine whose helper installation matches the code. Confirm the chosen display mode and run the network and teardown checks before signing in. The [roadmap](../ROADMAP.md) tracks the unresolved qualifications. The [earlier gap report](APPSBX-GAP-REPORT.md) remains available for historical findings.

@@ -96,3 +96,25 @@ Run `python3 -m appsbx.diagnostic --workload --soak-seconds 120`. The workload c
 On the tested Intel X11 session, the X server provided a DRI3 descriptor whose device number referred to the primary adapter. GLX could not associate that number with the selected render device. Host X11 hardware mode now supplies matching PCI metadata and a read-only, nodev mount of the corresponding primary name for stat. The render node remains the only DRM device mounted with device access. No primary metadata mount is added to offscreen EGL or private Xvfb.
 
 Run `python3 -m appsbx.diagnostic --graphics glx`. Stages 15–17 check the primary name, read-only and nodev flags, and denial of read, write and read/write opens. The GLX probe then requires a direct accelerated Mesa context and two pixel readbacks. This verifies device access by path. An authorized host X server can itself pass descriptors to clients and remains a separate trust boundary.
+
+## Live selected-egress verification
+
+The live test is opt-in. It uses the default installed privileged helper, profile slot 253 and a temporary application and home. If slot 253 is occupied the test refuses to take it over. Run from the current source tree or the installation directory. Replace wifi with an available egress name. The default terminal authorization backend is sudo. Set APPSBX_PRIVILEGE_BACKEND=pkexec for desktop authorization.
+
+```bash
+python3 -m appsbx.diagnostic --network-install
+python3 -m appsbx.diagnostic --online wifi
+python3 -m appsbx.diagnostic --online wifi --graphics glx
+```
+
+The probe resolves www.ankama.com using the private resolver, connects over IPv4 port 443 and verifies the certificate chain and hostname against the system CA bundle. It sends no HTTP request or account credentials. The combined command performs the direct hardware and pixel checks in the same guest before connecting. It requires a C compiler and OpenSSL development headers, plus the graphics prerequisites for GLX. The separate network-only test does not need a desktop. Codes 40–43 indicate DNS, TCP, CA loading and TLS failure respectively. A successful exit also checks that the guest namespace and host veth are gone.
+
+On 23 December 2026 both modes passed over the selected Wi-Fi path. The combined run reported Mesa Intel UHD Graphics 620 (KBL GT2), two readbacks, denied primary opens, successful IPv4 DNS and verified TLS 1.3. No game session or sign-in was attempted.
+
+### Failure testing without changing the desktop connection
+
+Run `python3 -m unittest discover -s tests -p 'test_online*.py' -v`. The lab uses a temporary user, mount and network namespace with a private /run, a local DNS and TCP peer, and a spare interface. Actual packets traverse the helper's IPv4 routes and NAT. It drops the selected link, checks the spare path for attempted delivery to the test service, checks guest access to a listening host socket is blocked and verifies cleanup. A single mapped UID requires substituting the host credential transition in this lab. The live check exercises the installed authentication and privilege drop separately.
+
+### Upgrade notes
+
+Upgrade the controller and all three helper files together. Earlier versions assigned tables 253–255 to profile IDs 53–55. Do not run the old helper's launch or cleanup for those profiles. The new helper requires an explicit table handshake, checks for collisions before setup and uses tables 10200–10453. Cleanup matches the assigned source and policy and removes routes marked with protocol 199 in that profile's table. It does not migrate old orphan resources. A collision requires inspection before retrying. No changes to host forwarding settings are performed.

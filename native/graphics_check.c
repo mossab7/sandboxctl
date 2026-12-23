@@ -110,5 +110,12 @@ int main(int argc, char **argv) {
                                                        : egl_check(argv[2], !strcmp(argv[1], "gles"));
     if (result) fprintf(stderr, "%s graphics check failed at stage %d\n", argv[1], result);
     else printf("PASS %s %s context and two pixel readbacks\n", argv[1], software ? "software" : "hardware");
+#ifdef APPSBX_ONLINE_GLX
+    extern int online_check(void);
+    if (!result) {
+        printf("GL renderer: %s\n", glGetString(GL_RENDERER));
+        return online_check();
+    }
+#endif
     return result;
 }

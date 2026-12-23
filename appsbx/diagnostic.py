@@ -221,8 +221,58 @@ def check_graphics(root: Path, hardware: HardwareProfile | None, backend: str) -
             remove_private_display(private, state)
 
 
+def check_online(root: Path, egress: str, glx=False):
+    """Explicit live test through the real helper and a disposable private home."""
+    from dataclasses import replace
+    import os
+    import ssl
+    from .install import PROJECT_ROOT, helper_files
+    from .network import build_plan, write_dns_resolv_conf
+
+    if os.environ.get("APPSBX_NETWORK_HELPER"):
+        raise ValueError("online diagnostic requires the default installed helper")
+    issues = helper_issues(helper_files(PROJECT_ROOT))
+    if issues:
+        raise ValueError("; ".join(issues))
+    profile = replace(load_profile(PROJECT_ROOT / "profiles/example.toml"), profile_id=253)
+    network = build_plan(profile.profile_id, "real", egress)
+    identity = ensure_identity(profile, root / "state")
+    resolver = write_dns_resolv_conf(identity.state_dir, network.definition)
+    app = root / "app"
+    app.mkdir()
+    certs = ssl.get_default_verify_paths().openssl_cafile
+    if not certs or not Path(certs).is_file():
+        raise ValueError("system CA certificate bundle unavailable")
+    shutil.copyfile(certs, app / "ca.pem")
+    gpu = detect_hardware_gpu() if glx else None
+    display = detect_host_display() if glx else None
+    mode = "host" if glx else "none"
+    extra = (["-DAPPSBX_ONLINE_GLX", str(PROJECT_ROOT / "native/graphics_check.c"),
+              "-lGL", "-lEGL", "-lX11", "-lgbm"] if glx else [])
+    subprocess.run(["cc", "-O2", "-Wall", "-Wextra", str(PROJECT_ROOT / "native/online_check.c"),
+                    *extra, "-lssl", "-lcrypto", "-o", str(app / "online")], check=True, timeout=60)
+    command = ["/opt/app/online"]
+    if glx:
+        command.extend(["glx", str(gpu.render_node)])
+    bundle = prepare_runtime_bundle(app, command, identity.state_dir, mode, gpu_info=gpu)
+    plan = prepare_plan(profile, identity, app, command, "real", bundle, mode,
+                        gpu_info=gpu, gpu_mode="hardware" if glx else "auto", host_display=display,
+                        network_plan=network, resolv_conf=resolver)
+    print(f"Checking www.ankama.com over {network.definition.interface}", flush=True)
+    status = execute(plan)
+    if status:
+        raise RuntimeError(f"online check failed ({status})")
+    names = network.names
+    if (Path("/run/netns", names.netns).exists() or
+            Path("/sys/class/net", names.host_veth).exists()):
+        raise RuntimeError("network cleanup incomplete")
+    print("PASS namespace and veth removed")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--online", metavar="EGRESS",
+                        help="use real selected egress for an IPv4 DNS and TLS check to www.ankama.com")
     parser.add_argument("--network-install", action="store_true",
                         help="compare the default installed helper files with this checkout without launching them")
     parser.add_argument("--profile", type=Path, help="hardware JSON or identity.json")
@@ -246,15 +296,20 @@ def main(argv=None) -> int:
                 raise ValueError("; ".join(issues))
             print("PASS default network helper files match this checkout")
         limits = requested_limits(args)
-        if limits.enabled() and (not args.workload or args.graphics or args.isolation or args.processes or args.network_install):
+        if limits.enabled() and (not args.workload or args.graphics or args.isolation or args.processes or args.network_install or args.online):
             raise ValueError("limits require --workload alone")
         hardware = check_profile(args.profile) if args.profile else None
         if hardware:
             print("PASS hardware profile")
+        if args.online is not None:
+            if args.graphics not in (None, "glx") or args.profile:
+                raise ValueError("--online supports the default profile and optional --graphics glx")
+            with tempfile.TemporaryDirectory() as directory:
+                check_online(Path(directory), args.online, args.graphics == "glx")
         if args.workload:
             with tempfile.TemporaryDirectory() as directory:
                 check_workload(Path(directory), hardware, limits, args.soak_seconds)
-        if args.graphics:
+        if args.graphics and args.online is None:
             with tempfile.TemporaryDirectory() as directory:
                 check_graphics(Path(directory), hardware, args.graphics)
         if args.processes:
