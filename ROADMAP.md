@@ -66,3 +66,10 @@ Two concurrent hardware EGL guests passed the grouped launch smoke test. The nat
 ### P3 network deployment readiness
 
 Read-only check implemented using the installer manifest. Acceptance required identifying missing, linked, permission-mismatched and outdated files without invoking privileged code. Two new tests passed. The [diagnostic](docs/DIAGNOSTIC.md#network-installation-readiness) found the scope helper absent and the installed network helper different on 23 December. Live egress remains blocked pending a dedicated environment with the matching deployment. No host routes, helper files or policies changed.
+
+### P1 and P2 qualification results
+
+|Priority / task|Status|Dependencies|Progress|Acceptance criteria|Evidence or benchmark|Blocker / next check|
+|---|---|---|---|---|---|---|
+|P1 snapshot scale|Measured, partial|User scopes, offline wc guest|Five shuffled trials per size through 100,000 rows|Added 5 MiB and 20 ms budgets|[Scale results](docs/performance/qualification/README.md). At 1,000 rows +0.289 MiB and +15 ms, maximum size +18.629 MiB and +1,000 ms|Full export exceeds both at maximum size. Avoid eager expansion for summary consumers|
+|P2 sustained two-job EGL|Measured, variable|Grouped execution and render node|Eight 15-second batches|95% native|[Paired results](docs/performance/qualification/README.md#two-job-hardware-egl). Median 98.3%, range 88.6–107.4%|Reserved GPU time unavailable. Hardware GLX still fails stage 12|
