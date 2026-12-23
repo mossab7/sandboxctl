@@ -46,24 +46,35 @@ the new AppImage through Settings. In-place self-updates are unsupported.
 
 ## Launcher 2 sign-in
 
-When you launch a sandbox for the first time, AppSBX asks you to create
-and confirm a **unique sandbox passphrase**. Use it again each time you
-launch that instance. Keep it safe. Losing it can mean losing access to
-saved sessions and guest accounts. Never reuse a Linux or account password.
-The separate Linux network authorization dialog still uses your usual
-system authentication.
+New Launcher 2 instances get an independent random 256-bit password on
+first use. AppSBX saves it through the desktop Secret Service and verifies
+it before starting the guest. Later launches retrieve it automatically.
+Your desktop may ask to unlock its keyring. Linux network authorization
+is separate and unchanged.
 
-Launcher 2 needs encrypted storage even to begin login. Each instance runs
-a private D-Bus session and GNOME Keyring inside Bubblewrap. A host Zenity
-dialog sends the dedicated passphrase through standard input. The guest
-helper consumes it before starting Electron. The sandbox receives no host
-keyring or desktop bus socket. Treat all programs in one sandbox as sharing
-its unlocked keyring. The keyring persists under the instance home. No
-change to your existing identity is required.
+Each instance runs its own D-Bus session and GNOME Keyring inside Bubblewrap.
+The host controller passes only that instance's password through standard
+input to the startup helper. The launcher inherits no desktop bus socket.
+All programs in one instance share its unlocked guest keyring. The profile
+stores a random lookup ID outside the guest home. The password is absent
+from command arguments, environment variables and profile metadata.
+
+Cloning creates an independent instance. Deleting an instance in AppSBX
+removes its desktop keyring entry. Deleting directories manually bypasses
+this cleanup. Keep your desktop keyring available when moving or backing
+up an instance. Losing the entry can make saved guest sessions inaccessible.
+If the desktop service fails, unlock it and retry. AppSBX does not fall
+back to a plaintext password file.
+
+For an older instance with a manual passphrase, enter that sandbox's
+existing passphrase once and quit the launcher normally. After a clean
+exit AppSBX saves it for future launches. Cancelling, entering an incorrect
+passphrase or forcibly stopping the launcher can require another prompt.
 
 On Debian/Ubuntu, older installations may need `gnome-keyring`, `dbus`,
-`libsecret-1-0` and `zenity`. The desktop launch path requires a display.
-The Wi-Fi test reached the Google sign-in page in the private browser.
+`libsecret-1-0`, `python3-gi`, `gir1.2-secret-1` and `zenity`. AppSBX uses
+the system Python for desktop Secret Service access, independently of Qt's
+virtual environment. The Wi-Fi test reached the Google sign-in page in the private browser.
 Completing authorization and returning through a `zaap:` link remain
 unverified. Host protocol registration stays disabled.
 

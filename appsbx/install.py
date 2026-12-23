@@ -54,25 +54,25 @@ class Check:
 
 PACKAGE_MAP: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {
-        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1", "libxcb-cursor0", "gnome-keyring", "dbus", "zenity", "libsecret-1-0"),
+        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1", "libxcb-cursor0", "gnome-keyring", "dbus", "zenity", "libsecret-1-0", "python3-gi", "gir1.2-secret-1"),
         "network": ("iptables", "network-manager"),
         "display": ("xvfb", "x11vnc", "tigervnc-viewer", "x11-xkb-utils"),
         "gpu": ("mesa-utils", "libgl1-mesa-dri", "libegl1", "libdrm2"),
     },
     "dnf": {
-        "core": ("procps-ng", "coreutils", "python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret"),
+        "core": ("procps-ng", "coreutils", "python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject"),
         "network": ("iptables-nft", "NetworkManager"),
         "display": ("xorg-x11-server-Xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "libdrm"),
     },
     "pacman": {
-        "core": ("procps-ng", "coreutils", "python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret"),
+        "core": ("procps-ng", "coreutils", "python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python-gobject"),
         "network": ("iptables-nft", "networkmanager"),
         "display": ("xorg-server-xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa", "libglvnd", "libdrm"),
     },
     "zypper": {
-        "core": ("procps", "coreutils", "python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret"),
+        "core": ("procps", "coreutils", "python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject", "typelib-1_0-Secret-1"),
         "network": ("iptables", "NetworkManager"),
         "display": ("xorg-x11-server", "x11vnc", "tigervnc"),
         "gpu": ("Mesa-dri", "Mesa-libGL1", "libdrm2"),

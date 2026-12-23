@@ -160,7 +160,8 @@ if QT_AVAILABLE:
                 # These variables are available only to the host-side
                 # controller/VNC viewer. runtime.execute() supplies a clean
                 # environment to the sandboxed application.
-                for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"):
+                for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+                             "DBUS_SESSION_BUS_ADDRESS"):
                     value = os.environ.get(name)
                     if value:
                         environment.insert(name, value)
@@ -343,7 +344,8 @@ if QT_AVAILABLE:
             self.store.update(record)
             if key in self.pending_delete:
                 self.pending_delete.remove(key)
-                self.store.delete(record)
+                self.delete(record)
+                return
             self.recordChanged.emit(key)
 
         def delete(self, record: InstanceRecord) -> None:
@@ -351,7 +353,10 @@ if QT_AVAILABLE:
                 self.pending_delete.add(record.key)
                 self.stop(record)
                 return
-            self.store.delete(record)
+            try:
+                self.store.delete(record)
+            except (ProfileError, OSError) as exc:
+                self.message.emit(str(exc))
             self.recordChanged.emit(record.key)
 
         def log_text(self, record: InstanceRecord) -> str:

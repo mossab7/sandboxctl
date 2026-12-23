@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from appsbx.elf import prepare_runtime_bundle
 from appsbx.identity import ensure_identity
-from appsbx.keyring import prompt
+from appsbx.keyring import prompt, unlock
 from appsbx.profile import load_profile
 from appsbx.runtime import execute, prepare_plan
 
@@ -59,25 +59,59 @@ with tempfile.TemporaryDirectory() as tmp:
                 prompt("example", Path(tmp))
 
     @patch("appsbx.keyring.subprocess.run")
-    def test_prompt_confirmation_and_existing_keyring(self, run):
+    def test_cancel_empty(self, run):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            run.return_value = subprocess.CompletedProcess([], 0, b"example\n")
-            self.assertEqual(prompt("example", root), b"example")
-            self.assertEqual(run.call_count, 2)
-            file = root / ".local/share/keyrings/login.keyring"
-            file.parent.mkdir(parents=True)
-            file.touch()
-            self.assertEqual(prompt("example", root), b"example")
-            self.assertEqual(run.call_count, 3)
-
-    @patch("appsbx.keyring.subprocess.run")
-    def test_cancel_empty_and_mismatch(self, run):
-        with tempfile.TemporaryDirectory() as tmp:
-            for answers in ([(1, b"")], [(0, b"\n")], [(0, b"a"), (0, b"b")]):
-                run.side_effect = [subprocess.CompletedProcess([], rc, data) for rc, data in answers]
+            for rc, data in [(1, b""), (0, b"\n")]:
+                run.return_value = subprocess.CompletedProcess([], rc, data)
                 with self.assertRaises(ValueError):
                     prompt("example", Path(tmp))
+
+    @patch("appsbx.keyring.prompt", side_effect=AssertionError("unexpected prompt"))
+    @patch("appsbx.keyring._desktop")
+    def test_instance_keys_independent_persistent_and_deleted(self, desktop, _prompt):
+        from appsbx.instances import InstanceStore
+        from appsbx.profile import ProfileError
+        vault = {}
+
+        def service(action, identifier, password=b""):
+            if action == "store":
+                vault[identifier] = password
+            elif action == "clear":
+                vault.pop(identifier, None)
+            return vault.get(identifier, b"")
+
+        desktop.side_effect = service
+        profiles = Path(__file__).parents[1] / "profiles"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = InstanceStore(Path(tmp), profiles, load_profile(profiles / "example.toml"))
+            first = store.create("wifi")
+            second = store.clone(first)
+            def get(record):
+                return unlock(record.profile_name, store.identity_dir(record) / "home")[0]
+
+            a, b = get(first), get(second)
+            self.assertNotEqual(a, b)
+            self.assertEqual(a, get(first))
+            self.assertRegex(a, b"^[0-9a-f]{64}$")
+            self.assertNotIn(a, (store.identity_dir(first) / "launcher-keyring.id").read_bytes())
+            desktop.side_effect = ValueError("locked")
+            with self.assertRaises(ValueError):
+                get(first)
+            with self.assertRaises(ProfileError):
+                store.delete(first)
+            self.assertTrue(store.identity_dir(first).exists())
+            desktop.side_effect = service
+            store.delete(first)
+            self.assertEqual([b], list(vault.values()))
+            self.assertEqual(b, get(second))
+            store.delete(second)
+            self.assertFalse(vault)
+
+    @patch("appsbx.keyring._desktop", return_value=b"")
+    def test_unverified_store_fails_closed(self, desktop):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "verify"):
+                unlock("example", Path(tmp) / "home")
 
     @unittest.skipUnless(shutil.which("gnome-keyring-daemon"), "requires GNOME Keyring")
     def test_private_bus_reopen_and_reject_wrong_password(self):
@@ -100,8 +134,16 @@ with tempfile.TemporaryDirectory() as tmp:
             marker = identity.home_dir / "launched"
             password = os.urandom(32).hex().encode()
             for supplied, expected in [(password, True), (b"wrong", False), (password, True)]:
-                with patch("appsbx.keyring.prompt", return_value=supplied):
+                with patch("appsbx.keyring.unlock", return_value=(supplied, None)):
                     self.assertEqual(execute(plan) == 0, expected)
                 self.assertEqual(marker.exists(), expected)
                 marker.unlink(missing_ok=True)
                 self.assertNotIn(password.decode(), repr(plan))
+            with patch("appsbx.keyring._desktop", return_value=b""), \
+                    patch("appsbx.keyring.prompt", side_effect=[b"wrong", password]), \
+                    patch("appsbx.keyring.remember") as remember:
+                self.assertNotEqual(execute(plan), 0)
+                remember.assert_not_called()
+                self.assertEqual(execute(plan), 0)
+                remember.assert_called_once()
+                self.assertEqual(remember.call_args.args[1], password)

@@ -152,3 +152,17 @@ Both regression checks failed before the change and passed afterward.
 Verified creation, confirmation and unlock on the installed copy with
 a disposable passphrase under Xvfb. All 214 tests passed in 96.110 seconds
 with GLX enabled. Completing account authorization still requires user sign-in.
+
+## 2026-12-23 — P0 automatic Launcher 2 key management
+
+Implemented per-instance random passwords using the host Secret Service
+through system Python and libsecret. A controller-only ID selects the entry.
+The guest still uses its private bus and keyring. Legacy passwords migrate
+after a normal successful exit. GUI deletion clears the matching entry
+under the lifecycle lock. The installer now includes the Python bindings.
+
+Acceptance passed on the installed desktop. Two disposable instances used
+distinct entries, each unlocked twice inside Bubblewrap without prompting,
+and deletion removed each entry. The full GLX-enabled suite passed all
+215 tests in 95.887 seconds. Desktop keyring availability remains required.
+No account sign-in or non-Debian distribution validation in this phase.

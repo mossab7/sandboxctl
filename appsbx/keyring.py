@@ -1,5 +1,8 @@
 """Private, non-activating Secret Service for Launcher 2."""
 
+import os
+import re
+import secrets
 import subprocess
 from pathlib import Path
 
@@ -40,28 +43,82 @@ exit 1
 
 def prompt(profile: str, home: Path) -> bytes:
     """Use a dedicated sandbox password, never a desktop keyring password."""
-    def ask(action):
-        dialog = subprocess.run(
-            ["/usr/bin/zenity", "--entry", "--hide-text", "--no-markup",
-             # The GUI uses LC_ALL=C. Zenity rejects non-ASCII arguments there.
-             f"--title=AppSBX - {profile}",
-             f"--text={action} sandbox-only passphrase for {profile}.\n"
-             "Use a unique passphrase for this sandbox. Keep it for future launches.\n"
-             "Never enter your Linux, Google or Ankama password here."],
-            stdout=subprocess.PIPE, check=False,
-        )
-        if dialog.returncode == 1:
-            raise ValueError("Sandbox keyring unlock cancelled")
-        if dialog.returncode:
-            raise ValueError(f"Zenity keyring dialog failed (exit {dialog.returncode})")
-        password = dialog.stdout.removesuffix(b"\n")
-        if not password or len(password) > 1024 or b"\n" in password or b"\0" in password:
-            raise ValueError("A non-empty sandbox passphrase is required")
-        return password
+    dialog = subprocess.run(
+        ["/usr/bin/zenity", "--entry", "--hide-text", "--no-markup",
+         f"--title=AppSBX - {profile}",
+         f"--text=Enter the existing sandbox passphrase for {profile}.\n"
+         "AppSBX will remember it in your desktop keyring after a normal exit.\n"
+         "Never enter your Linux, Google or Ankama password here."],
+        stdout=subprocess.PIPE, check=False,
+    )
+    if dialog.returncode == 1:
+        raise ValueError("Sandbox keyring unlock cancelled")
+    if dialog.returncode:
+        raise ValueError(f"Zenity keyring dialog failed (exit {dialog.returncode})")
+    return _validate(dialog.stdout.removesuffix(b"\n"))
 
+
+def _validate(value: bytes) -> bytes:
+    if not value or len(value) > 1024 or b"\n" in value or b"\0" in value:
+        raise ValueError("Invalid sandbox keyring passphrase")
+    return value
+
+
+def _desktop(action: str, identifier: str, password: bytes = b"") -> bytes:
+    # The GUI can use a venv without the system's GObject bindings.
+    try:
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", str(Path(__file__).with_name("desktop_secret.py")),
+             action, identifier], input=password, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=60, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Desktop keyring unavailable. Unlock your desktop keyring and "
+                         "check the Python libsecret bindings, then retry.") from exc
+    return result.stdout
+
+
+def _identifier(state: Path, *, create: bool) -> str | None:
+    # Only the random lookup ID lives on disk, outside the guest-writable home.
+    path = state / "launcher-keyring.id"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if not create:
+            return None
+        identifier = secrets.token_hex(16)
+        with path.open("x", encoding="ascii") as stream:
+            stream.write(identifier)
+        return identifier
+    with os.fdopen(fd, "rb") as stream:
+        data = stream.read(33)
+    if not re.fullmatch(b"[0-9a-f]{32}", data):
+        raise ValueError("Invalid sandbox keyring identifier")
+    return data.decode("ascii")
+
+
+def unlock(profile: str, home: Path) -> tuple[bytes, str | None]:
+    """Called under the profile lifecycle lock. Return a pending migration ID if needed."""
+    identifier = _identifier(home.parent, create=True)
+    saved = _desktop("lookup", identifier)
+    if saved:
+        return _validate(saved), None
     if (home / ".local/share/keyrings/login.keyring").is_file():
-        return ask("Enter")
-    password = ask("Create new")
-    if password != ask("Confirm new"):
-        raise ValueError("Sandbox passphrases did not match")
-    return password
+        return prompt(profile, home), identifier
+    password = secrets.token_hex(32).encode("ascii")
+    remember(identifier, password)
+    return password, None
+
+
+def remember(identifier: str, password: bytes) -> None:
+    _desktop("store", identifier, password)
+    if not secrets.compare_digest(_desktop("lookup", identifier), password):
+        raise ValueError("Could not verify the saved desktop keyring entry")
+
+
+def forget(state: Path) -> None:
+    identifier = _identifier(state, create=False)
+    if identifier is not None:
+        _desktop("clear", identifier)
+        if _desktop("lookup", identifier):
+            raise ValueError("Could not remove the desktop keyring entry")

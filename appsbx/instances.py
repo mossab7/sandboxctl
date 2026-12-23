@@ -257,11 +257,18 @@ class InstanceStore:
         records = [item for item in self._read() if item.key != record.key]
         if len(records) == len(self._read()):
             raise ProfileError("GUI instance does not exist")
-        registry = IdentityRegistry(self.root / "identity-registry.sqlite3")
-        if registry.is_registered(record.key):
-            registry.retire(record.key)
-        self.save(records)
-        shutil.rmtree(instance_dir)
+        from .keyring import forget
+        from .locking import LockBusy, profile_lock
+        try:
+            with profile_lock(self.identity_dir(record)):
+                forget(self.identity_dir(record))
+                registry = IdentityRegistry(self.root / "identity-registry.sqlite3")
+                if registry.is_registered(record.key):
+                    registry.retire(record.key)
+                self.save(records)
+                shutil.rmtree(instance_dir)
+        except (LockBusy, ValueError, OSError) as exc:
+            raise ProfileError(f"Cannot delete sandbox: {exc}") from exc
 
 
 def discover_egresses(directory: Path = DEFAULT_EGRESS_DIR) -> list[tuple[str, str]]:

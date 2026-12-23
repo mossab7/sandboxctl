@@ -648,8 +648,8 @@ def _execute(plan: LaunchPlan, vnc_service=None) -> int:
         environment = _minimal_host_env()
         if plan.limits.enabled():
             environment["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
-        from .keyring import prompt
-        password = prompt(*plan.keyring) if plan.keyring else None
+        from .keyring import remember, unlock
+        password, migration = unlock(*plan.keyring) if plan.keyring else (None, None)
         process = subprocess.Popen(
             command, env=environment, pass_fds=(),
             stdin=subprocess.PIPE if password else None,
@@ -660,13 +660,17 @@ def _execute(plan: LaunchPlan, vnc_service=None) -> int:
         if password:
             with process.stdin as pipe:
                 pipe.write(password + b"\n")
-            del password
+            if not migration:
+                del password
         signal.signal(signal.SIGTERM, stop_child_on_parent_termination)
         signal.signal(signal.SIGINT, stop_child_on_parent_termination)
         if vnc_service is not None:
             vnc_service.wait_for_xvfb(process)
             vnc_service.open_viewer()
-        return process.wait()
+        status = process.wait()
+        if migration and status == 0:
+            remember(migration, password)
+        return status
     finally:
         signal.signal(signal.SIGTERM, previous_sigterm)
         signal.signal(signal.SIGINT, previous_sigint)
