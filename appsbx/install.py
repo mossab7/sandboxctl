@@ -242,7 +242,14 @@ def install_user_copy(source: Path, destination: Path, state_dir: Path, *, repla
 
 def create_venv(root: Path, *, dry_run: bool = False) -> list[list[str]]:
     venv = root / ".venv"
-    commands = [[sys.executable, "-m", "venv", str(venv)], [str(venv / "bin" / "python"), "-m", "pip", "install", "--upgrade", "pip"], [str(venv / "bin" / "python"), "-m", "pip", "install", "-r", str(root / "requirements-gui.txt")]]
+    python = str(venv / "bin/python")
+    commands = [
+        [python, "-m", "pip", "install", "--upgrade", "pip"],
+        [python, "-m", "pip", "install", "-r", str(root / "requirements-gui.txt")],
+        [python, "-c", "from PySide6 import QtCore, QtGui, QtWidgets, QtSvg"],
+    ]
+    if Path(sys.prefix) != venv:
+        commands.insert(0, [sys.executable, "-m", "venv", str(venv)])
     if not dry_run:
         for command in commands:
             subprocess.run(command, check=True)

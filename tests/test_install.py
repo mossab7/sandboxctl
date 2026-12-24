@@ -11,6 +11,41 @@ from appsbx.paths import state_root
 
 
 class InstallTests(unittest.TestCase):
+    def test_gui_bootstrap(self):
+        from appsbx import gui
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wrapper = root / "wrapper"
+            with (mock.patch.object(gui, "PROJECT_ROOT", root),
+                  mock.patch.object(install, "launcher_paths", return_value=(wrapper, None)),
+                  mock.patch.object(install, "create_venv") as create,
+                  mock.patch.object(os, "execve", side_effect=SystemExit) as execute,
+                  mock.patch.dict(os.environ, {}, clear=True)):
+                with self.assertRaises(SystemExit):
+                    gui._start_with_qt()
+                create.assert_called_once_with(root)
+                self.assertEqual(execute.call_args.args[0], root / ".venv/bin/python")
+                wrapper.write_text("#!/bin/bash\n" + install.LAUNCHER_MARKER)
+                wrapper.chmod(0o700)
+                with self.assertRaises(SystemExit):
+                    gui._start_with_qt()
+                self.assertEqual(execute.call_args.args[0], wrapper)
+                self.assertEqual(create.call_count, 1)
+                os.environ.update(execute.call_args.args[2])
+                with self.assertRaises(SystemExit):
+                    gui._start_with_qt()
+                self.assertEqual(create.call_count, 2)
+                os.environ.update(execute.call_args.args[2])
+                self.assertEqual(gui._start_with_qt(), 2)
+
+    def test_gui_install_checks_qt_after_installing_requirements(self):
+        root = Path("/example")
+        commands = install.create_venv(root, dry_run=True)
+        self.assertEqual(commands[-2][-2:], ["-r", str(root / "requirements-gui.txt")])
+        self.assertEqual(commands[-1][0], str(root / ".venv/bin/python"))
+        self.assertIn("PySide6", commands[-1][-1])
+
     def test_debian_x11_cursor_library_is_required(self):
         for optional in (False, True):
             self.assertIn("libxcb-cursor0", install.package_plan("apt", include_optional=optional))

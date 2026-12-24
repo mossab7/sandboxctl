@@ -22,6 +22,11 @@ endpoint.
 appsbx-gui
 ```
 
+The installer installs and checks PySide6 in a private virtual environment.
+If your shell cannot find `appsbx-gui`, run `~/.local/bin/appsbx-gui`.
+When PySide6 is missing, `./appsbx-gui` reuses the installed launcher or
+sets up a private environment in the checkout. Run it as your regular user.
+
 The default installation downloads, validates, extracts, and stages the
 official Ankama Launcher into owner-only managed storage. No launcher path is
 required. The GUI's **Settings → Choose launcher** option remains an advanced

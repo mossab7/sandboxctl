@@ -33,7 +33,9 @@ try:
         QMainWindow, QMenu, QMessageBox, QPushButton, QProgressBar, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
     )
     QT_AVAILABLE = True
-except ModuleNotFoundError:
+except ModuleNotFoundError as error:
+    if (error.name or "").split(".")[0] != "PySide6":
+        raise
     QT_AVAILABLE = False
 
 
@@ -1290,10 +1292,35 @@ if QT_AVAILABLE:
                 self.refresh()
 
 
+def _start_with_qt() -> int:
+    from .install import INSTALL_MARKER, LAUNCHER_MARKER, create_venv, launcher_paths
+
+    if os.environ.get("APPSBX_QT_RETRY"):
+        print("PySide6 is still unavailable. Run ./install.sh --yes --update.", file=sys.stderr)
+        return 2
+
+    env = os.environ.copy()
+    launcher, _ = launcher_paths()
+    if (not env.get("APPSBX_WRAPPER_RETRY") and not (PROJECT_ROOT / INSTALL_MARKER).exists()
+            and launcher.is_file()
+            and os.access(launcher, os.X_OK)
+            and LAUNCHER_MARKER in launcher.read_text(encoding="utf-8", errors="replace")):
+        env["APPSBX_WRAPPER_RETRY"] = "1"
+        os.execve(launcher, [str(launcher), *sys.argv[1:]], env)
+
+    python = PROJECT_ROOT / ".venv/bin/python"
+    if not python.exists() or Path(sys.prefix) == PROJECT_ROOT / ".venv":
+        print("Installing PySide6 in the AppSBX virtual environment…", file=sys.stderr)
+        create_venv(PROJECT_ROOT)
+        env["APPSBX_QT_RETRY"] = "1"
+    os.execve(python, [str(python), str(PROJECT_ROOT / "appsbx-gui"), *sys.argv[1:]], env)
+
+
 def main() -> int:
     if not QT_AVAILABLE:
-        print("appsbx GUI requires PySide6. Install it for the current Python environment.", file=sys.stderr)
-        return 2
+        return _start_with_qt()
+    os.environ.pop("APPSBX_QT_RETRY", None)
+    os.environ.pop("APPSBX_WRAPPER_RETRY", None)
     app = QApplication(sys.argv)
     # Convert Ctrl+C into the same orderly shutdown used by the window close
     # button. Without this, QProcess wrappers can disappear while their
