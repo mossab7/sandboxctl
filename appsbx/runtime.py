@@ -300,6 +300,9 @@ def prepare_plan(
     if modern.is_file() and modern.samefile(app_root / app_command[0].removeprefix("/opt/app/")):
         if not (runtime_root / "usr/bin/appsbx-keyring").is_file():
             raise ValueError("Private keyring helper missing from Launcher 2 runtime")
+        # The official installer writes an optional shortcut inside the guest.
+        with _directory(profile_home / "Desktop", create=True):
+            pass
         keyring = (identity.profile_name, profile_home)
         app_command = ["/usr/bin/dbus-run-session", "--config-file=/usr/bin/appsbx-session.conf",
                        "--", "/bin/sh", "/usr/bin/appsbx-keyring", *app_command]

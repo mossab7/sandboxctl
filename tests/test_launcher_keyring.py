@@ -130,7 +130,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 : > "$HOME/launched"
             """]
             bundle = prepare_runtime_bundle(app, command, state)
+            self.assertTrue((bundle.root / "usr/bin/grep").is_file())
+            self.assertTrue(list(bundle.root.rglob("librt.so.1")))
             plan = prepare_plan(profile, identity, app, command, "stub", bundle)
+            self.assertTrue((identity.home_dir / "Desktop").is_dir())
             marker = identity.home_dir / "launched"
             password = os.urandom(32).hex().encode()
             for supplied, expected in [(password, True), (b"wrong", False), (password, True)]:

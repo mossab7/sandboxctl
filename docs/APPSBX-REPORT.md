@@ -4,6 +4,22 @@
 
 **AppSBX can run separate application sessions with private homes and real namespace isolation.** It is ready for the tested offline workflows. A full online launcher and game session remains unqualified on this machine. The installed networking components now match. A [combined online hardware test](DIAGNOSTIC.md#live-selected-egress-verification) passed over Wi-Fi with direct Intel GLX, DNS and certificate-verified TLS 1.3 to www.ankama.com.
 
+## DOFUS Retro and Launcher 2 checks
+
+With Launcher 2 version 0.16.2 on Wi-Fi, the main window opened and the login provider list loaded. The fresh instance created its private login keyring without a sandbox password prompt. No secure-storage failure appeared during startup.
+
+| Check | Observed result |
+|---|---|
+| Private state | A test application saved a dummy Secret Service entry and a settings file. Both survived two restarts. A clone could read neither. |
+| Game launch helper | A Linux test executable at the expected Retro path ran through `zaap-start` during the initial session, after reopening and in a second instance seeded from the snapshot. |
+| Live account and game | The test reached the sign-in screen. Account restoration, downloading the official payload, updates and playing a character still require a signed-in test. |
+
+**Compatibility limits.** Launcher 2 created `~/.config/zaap2`. The snapshot importer still expects game metadata under `~/.config/zaap/repositories/production/retro` and a game manifest and `dofus1electron` under `~/.config/Ankama/Retro` in the guest. A private download might work even if snapshot reuse fails. The importer checks file sizes and executable format without verifying a trusted publisher digest.
+
+AppSBX prepares game libraries before startup. In the fixture, `grep` became available only after restarting with the game installed. If the first Play attempt fails, quit Launcher 2 normally and reopen the same instance. Audio output is disabled. Launcher 2 also reported a failure registering the `zaap:` scheme because desktop registration tools are absent. Whether the selected login method needs that callback remains unverified.
+
+**Live acceptance check.** Sign in with Stay logged in enabled. Install Retro in the suggested location, launch it and enter a game session. Close the game and quit the launcher normally. Reopen that same instance and verify it restores the account, recognizes Play without downloading again and launches a second time. A new clone has its own login. Allow disk space for the download, extraction and a possible separate snapshot. Declared profile capacity does not reserve host storage.
+
 ## What happens when you click Launch
 
 1. **Choose a sandbox.** The [desktop library](desktop/README.md) stores each sandbox under its own persistent key. Creating a sandbox records its display name and selected network path. Renaming keeps the key. Cloning starts with new private state. A shared-interface warning lets the user cancel. Two paths can still have the same public IP.

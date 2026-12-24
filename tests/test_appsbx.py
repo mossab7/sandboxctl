@@ -956,6 +956,17 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ELFError):
             _validate_url_broker_display("none", True)
 
+    def test_launcher2_retro_path_and_symlink_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            exe = state / "home/.local/share/Ankama/Games/retro/dofus1electron"
+            exe.parent.mkdir(parents=True)
+            shutil.copy2("/bin/true", exe)
+            self.assertEqual(_downloaded_game_entrypoint(state)[0], exe)
+            exe.rename(state / "other")
+            exe.symlink_to(state / "other")
+            self.assertIsNone(_downloaded_game_entrypoint(state))
+
     def test_downloaded_game_entrypoint_is_scoped_to_private_profile_home(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "state"
