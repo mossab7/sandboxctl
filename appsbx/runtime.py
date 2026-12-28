@@ -37,6 +37,7 @@ class LaunchPlan:
     cpu_mount_start: int | None = None
     cpu_count: int = 0
     keyring: tuple[str, Path] | None = None
+    service_root: Path | None = None
 
 
 CPU_ROOT = "/sys/devices/system/cpu"
@@ -477,6 +478,7 @@ def prepare_plan(
         runtime_root=runtime_root,
         network_plan=network_plan,
         keyring=keyring,
+        service_root=identity.state_dir,
     )
 
 
@@ -611,6 +613,13 @@ def staged_cpu_mount(plan: LaunchPlan):
 
 def execute(plan: LaunchPlan, vnc_service=None) -> int:
     with staged_cpu_mount(plan) as staged:
+        if staged.service_root is not None:
+            from .services import VIEWER, load_policy
+            policy = load_policy(staged.service_root)
+            if policy or (staged.service_root / VIEWER).is_file():
+                from .service_broker import launch
+                with launch(staged.service_root, policy, staged.argv) as argv:
+                    return _execute(replace(staged, argv=argv), vnc_service)
         return _execute(staged, vnc_service)
 
 

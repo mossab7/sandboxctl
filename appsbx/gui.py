@@ -496,6 +496,7 @@ if QT_AVAILABLE:
         renameClicked = Signal(str)
         deleteClicked = Signal(str)
         detailsClicked = Signal(str)
+        servicesClicked = Signal(str)
 
         def __init__(self, record, egresses, interface_users, palette, parent=None):
             super().__init__(parent)
@@ -565,6 +566,7 @@ if QT_AVAILABLE:
             more.setAccessibleName(f"Actions for {record.name}")
             more.setToolTip("Sandbox actions")
             menu = QMenu(more)
+            menu.addAction("Host Services", lambda: self.servicesClicked.emit(record.key))
             menu.addAction("Details and log", lambda: self.detailsClicked.emit(record.key))
             menu.addAction("Rename", lambda: self.renameClicked.emit(record.key))
             menu.addAction("Clone", lambda: self.cloneClicked.emit(record.key))
@@ -1131,6 +1133,7 @@ if QT_AVAILABLE:
                 card.renameClicked.connect(self.rename)
                 card.deleteClicked.connect(self.delete)
                 card.detailsClicked.connect(self.details)
+                card.servicesClicked.connect(self.services)
                 item = QListWidgetItem(self.list_widget)
                 item.setSizeHint(QSize(0, 94 if record.network in shared else 88))
                 wrapper = QWidget()
@@ -1270,6 +1273,19 @@ if QT_AVAILABLE:
             except Exception as exc:
                 QMessageBox.warning(self, "Rename sandbox", str(exc))
             self.refresh()
+
+        @Slot(str)
+        def services(self, key: str) -> None:
+            from .service_dialog import ServicesDialog
+            record = self._record(key)
+            try:
+                dialog = ServicesDialog(self.store.identity_dir(record), record.name, self)
+                try:
+                    dialog.exec()
+                finally:
+                    dialog.deleteLater()
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Host Services", str(exc))
 
         @Slot(str)
         def details(self, key: str) -> None:
