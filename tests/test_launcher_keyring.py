@@ -28,8 +28,12 @@ with tempfile.TemporaryDirectory() as tmp:
     file = home / ".local/share/keyrings/login.keyring"
     file.parent.mkdir(parents=True)
     file.touch()
-    driver = subprocess.Popen(["xdotool", "search", "--sync", "--onlyvisible",
-                               "--name", "AppSBX", "windowfocus", "key", "Escape"])
+    # A chained xdotool command retains the search result as its target.
+    # Zenity may destroy it on key-down. Send through the private display's
+    # keyboard after focus so key-up does not address a destroyed window.
+    driver = subprocess.Popen(["sh", "-ec",
+        "xdotool search --sync --onlyvisible --name AppSBX windowfocus --sync; "
+        "exec xdotool key Escape"])
     try:
         try:
             prompt("zaap-1-i2", home)
