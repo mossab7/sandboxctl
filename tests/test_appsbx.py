@@ -388,7 +388,10 @@ class NetworkTests(unittest.TestCase):
             calls.append(tuple(argv))
             return mock.Mock(stdout="", returncode=0)
 
-        with mock.patch.object(network_helper, "_require_root"), mock.patch.object(network_helper, "_run", side_effect=fake_run):
+        with (tempfile.TemporaryDirectory() as run_dir,
+              mock.patch.object(network_helper, "RUN_DIR", Path(run_dir)),
+              mock.patch.object(network_helper, "_require_root"),
+              mock.patch.object(network_helper, "_run", side_effect=fake_run)):
             self.assertEqual(network_helper.cleanup(SimpleNamespace(profile_id=9)), 0)
         flattened = {item for call in calls for item in call}
         self.assertIn("appsbx_9", flattened)
