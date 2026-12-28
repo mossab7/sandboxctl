@@ -67,7 +67,7 @@ setting and configures its Linux game path below `os.homedir()/.config/Ankama`.
 Zaap / Dofus child
   └─ Bubblewrap: user, PID, IPC, UTS, cgroup and mount namespaces
        ├─ /opt/app: read-only bundled AppDir
-       ├─ /home/appsbx: one persistent, owner-only profile home
+       ├─ /home/tmp: one persistent, owner-only profile home
        ├─ staged /usr, /lib, /bin: selected ELF dependency closure
        ├─ tmpfs /sys, /run, /tmp, /dev/shm; synthetic identity file binds
        ├─ stub mode: separate loopback-only network namespace
@@ -163,7 +163,7 @@ second one.
 | Information/capability | Zaap/Dofus availability | Evidence | Assessment |
 | --- | --- | --- | --- |
 | Synthetic machine ID, hostname, DMI serials, synthetic disk strings | Available as synthetic values through the mounted file paths | Source | Strong protection for ordinary file readers, including `node-machine-id` if it reads `/etc/machine-id`. Not proof against native alternatives. |
-| Zaap Linux data path and settings | Private per profile at `/home/appsbx/.config/Ankama` and Electron user data | Source + static Zaap code | Strong profile separation. Zaap explicitly derives Linux game path from `os.homedir()`, which becomes `/home/appsbx`. |
+| Zaap Linux data path and settings | Private per profile at `/home/tmp/.config/Ankama` and Electron user data | Source + static Zaap code | Strong profile separation. Zaap explicitly derives Linux game path from `os.homedir()`, which becomes `/home/tmp`. |
 | Authentication cookies/settings/downloaded game files | Persistent inside the same profile home | Source | Intentionally stable per profile; can correlate launches of that profile. It is not shared between managed profiles. |
 | CPU model/count/RAM through replaced files | Synthetic | Source | Good for `/proc` and staged tools. |
 | CPU architecture, CPUID, scheduler and memory facts through native APIs | Mixed | Source + Linux semantics | `uname(2)`, `sysinfo(2)`, and `sched_getaffinity(2)` are mediated. `process.arch`, `process.platform`, `process.version`, `os.arch()`, CPUID, timing, cgroup state and other scheduler/memory paths remain real or potentially real. Zaap statically calls `os.arch()`. |

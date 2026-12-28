@@ -213,6 +213,26 @@ def _parse_ipv4(value: str, key: str) -> ipaddress.IPv4Address:
     return address
 
 
+def private_bwrap_arguments(command: list[str]) -> tuple[list[str], int]:
+    """Move Bubblewrap's options from its command line into a private file.
+
+    Bubblewrap stays in the sandbox as process 1, so programs inside can read
+    its command line, including every host path. Return the short command and
+    the descriptor that Bubblewrap reads and closes. The caller passes the
+    descriptor to the child and closes its own copy.
+    """
+    separator = command.index("--")
+    descriptor = os.memfd_create("arguments", os.MFD_CLOEXEC)
+    try:
+        with open(descriptor, "wb", closefd=False) as stream:
+            stream.write(b"".join(os.fsencode(item) + b"\0" for item in command[1:separator]))
+        os.lseek(descriptor, 0, os.SEEK_SET)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return [command[0], "--args", str(descriptor), *command[separator:]], descriptor
+
+
 def load_egress_definition(name: str, directory: Path = DEFAULT_EGRESS_DIR) -> EgressDefinition:
     """Load a fixed-format egress definition without invoking a shell."""
     validate_egress_name(name)

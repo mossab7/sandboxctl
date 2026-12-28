@@ -49,6 +49,65 @@ private copy per managed version, shared read-only across instances. An
 extracted AppDir alone can stall on the splash screen. To upgrade, import
 the new AppImage through Settings. In-place self-updates are unsupported.
 
+Before the first launch, run `./install.sh check` from a normal terminal. It
+starts a test sandbox and reports the known problems that block a launch.
+
+**IPv4 forwarding.** Nothing to set up. While a sandbox is online, AppSBX
+enables forwarding for its own link and the selected network interface only, and
+blocks other devices from routing through this computer. It restores the
+previous setting when the last sandbox closes.
+
+**Ubuntu 24.04 and later.** AppArmor blocks Bubblewrap from creating a sandbox
+unless a profile allows it. The installer detects this and asks before it adds
+one. `--yes` does not answer that question. For an unattended installation, add
+`--allow-bubblewrap`. The profile is `/etc/apparmor.d/bwrap`:
+
+```text
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+```
+
+This lifts the restriction for every program started through Bubblewrap, not
+only AppSBX. `uninstall` leaves the profile in place, because other programs may
+rely on it by then. To remove it:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/bwrap && sudo rm /etc/apparmor.d/bwrap
+```
+
+## Browser for links
+
+Links open in a private copy of your default browser. Chrome, Chromium, Brave,
+Edge, Vivaldi and Firefox are supported as system packages, and Chromium, Brave
+and Firefox also as Snaps. Otherwise AppSBX uses another supported browser and
+says so in the sandbox log. Flatpak browsers are not supported. Your own browser
+profile, cookies and passwords are never copied. A browser update is picked up
+at the next launch, which prepares a new copy.
+
+## Keeping your username out of sandboxes
+
+Programs in a sandbox can read its list of mounts, which includes the host
+folder behind each one. AppSBX therefore keeps its data in
+`/var/lib/appsbx/data`, private to your account. The installer creates that
+folder, and later updates keep using the folder already in use.
+
+Older installations have their data in your home directory, which shows your
+username, though not your files. To move it, close every sandbox and run:
+
+```bash
+sudo install -d -m 0755 /var/lib/appsbx
+sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /var/lib/appsbx/data
+find ~/.local/state/appsbx -mindepth 1 -maxdepth 1 ! -name .appsbx-state -exec mv -t /var/lib/appsbx/data {} +
+./install.sh --update --yes --state-dir /var/lib/appsbx/data
+```
+
+Later updates and `uninstall` find the folder by themselves. The mount list
+still shows that AppSBX is in use.
+
 ## Launcher 2 sign-in
 
 New Launcher 2 instances get an independent random 256-bit password on
@@ -80,7 +139,7 @@ On Debian/Ubuntu, older installations may need `gnome-keyring`, `dbus`,
 `libsecret-1-0`, `python3-gi`, `gir1.2-secret-1` and `zenity`. AppSBX uses
 the system Python for desktop Secret Service access, independently of Qt's
 virtual environment. The Wi-Fi test completed Google sign-in in the private browser.
-When Chrome prompts, choose **Open xdg-open**. The Launcher 2 broker
+When Chrome prompts, choose **Open xdg-open**. In Firefox, choose **Open Link**. The Launcher 2 broker
 forwards the login callback to the running launcher within the same
 instance. Other custom links are blocked. No host protocol registration
 is required. Avoid sharing complete authentication logs or callback URLs.

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from appsbx.rootfs import AppImageInfo
 
-from appsbx.app_store import ApplicationStore, OFFICIAL_LAUNCHER_URL
+from appsbx.app_store import ApplicationStore, OFFICIAL_LAUNCHER_URL, update_home_paths
 from appsbx.profile import ProfileError
 
 
@@ -73,7 +73,7 @@ class ApplicationStoreTests(unittest.TestCase):
             self.assertIsNone(store.game_root())
             snapshot = store.import_retro(root / "source")
             home = root / "other"
-            home.mkdir()
+            home.mkdir(mode=0o700)
             with patch("os.fstatvfs", return_value=empty), self.assertRaisesRegex(ProfileError, "storage"):
                 store.materialize_retro(home)
             with patch.object(store, "_copy_reflink_or_copy", side_effect=OSError(errno.ENOSPC, "full")):
@@ -101,7 +101,7 @@ class ApplicationStoreTests(unittest.TestCase):
             store = ApplicationStore(root / "state")
             store.import_retro(home)
             other = root / "other"
-            other.mkdir()
+            other.mkdir(mode=0o700)
             store.materialize_retro(other)
             for path in [store.current, *(other / repo / name for name in files)]:
                 self.assertNotIn("fixture-secret", path.read_text())
@@ -113,7 +113,7 @@ class ApplicationStoreTests(unittest.TestCase):
             store = ApplicationStore(root / "state")
             store.import_retro(root / "source")
             home = root / "home"
-            home.mkdir()
+            home.mkdir(mode=0o700)
             executable = store.materialize_retro(home) / "dofus1electron"
             executable.unlink()
             executable.symlink_to(root / "source/.config/Ankama/Retro/dofus1electron")
@@ -140,7 +140,7 @@ class ApplicationStoreTests(unittest.TestCase):
             store = ApplicationStore(root / "state")
             snapshot = store.import_retro(root / "source")
             home = root / "home"
-            home.mkdir()
+            home.mkdir(mode=0o700)
             view = home / ".config/Ankama/Retro"
             marker = view.parent / GAME_VIEW_MARKER
             replace = os.replace
@@ -289,7 +289,7 @@ class ApplicationStoreTests(unittest.TestCase):
             store.materialize_retro(second)
             record_path = second / ".config/zaap/repositories/production/retro/main/release.json"
             record = json.loads(record_path.read_text(encoding="utf-8"))
-            self.assertEqual(record["location"], "/home/appsbx/.config/Ankama/Retro")
+            self.assertEqual(record["location"], "/home/tmp/.config/Ankama/Retro")
             self.assertEqual(record["gameUid"], "retro")
             self.assertNotIn("accountToken", record)
             self.assertTrue((second / ".config/zaap/repositories/production/retro/main/information.json").is_file())
@@ -298,6 +298,52 @@ class ApplicationStoreTests(unittest.TestCase):
             record_path.write_text('{"launcher":"owns-this"}', encoding="utf-8")
             store.materialize_retro(second)
             self.assertEqual(json.loads(record_path.read_text(encoding="utf-8")), {"launcher": "owns-this"})
+
+    def test_launcher_downloads_display_data_instead_of_keeping_the_placeholder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = ApplicationStore(root / "state")
+            self._game(root / "source-home")
+            store.import_retro(root / "source-home")
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            store.materialize_retro(home)
+            folder = home / ".config/zaap/repositories/production/retro/main"
+            information = folder / "information.json"
+            version = lambda: json.loads(information.read_text(encoding="utf-8"))["version"]
+            self.assertEqual(version(), "")
+            # Older releases marked the placeholder as current. Repair it.
+            information.write_text('{"_schemaVersion":1,"version":"hash"}', encoding="utf-8")
+            store.materialize_retro(home)
+            self.assertEqual(version(), "")
+            # Data that the launcher downloaded is never touched.
+            information.write_text('{"_schemaVersion":1,"version":"hash"}', encoding="utf-8")
+            (folder / "data/release.json").write_text('{"displayName":"Dofus Retro","style":{}}', encoding="utf-8")
+            store.materialize_retro(home)
+            self.assertEqual(version(), "hash")
+
+    def test_existing_homes_move_to_the_current_sandbox_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = ApplicationStore(root / "state")
+            self._game(root / "source-home")
+            store.import_retro(root / "source-home")
+            # A shared record saved by an older release has the old location.
+            store.current.write_text(store.current.read_text().replace("/home/tmp/", "/home/appsbx/"))
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            store.materialize_retro(home)
+            record = home / ".config/zaap/repositories/production/retro/main/release.json"
+            self.assertEqual(json.loads(record.read_text())["location"], "/home/tmp/.config/Ankama/Retro")
+            record.write_text('{"location":"/home/appsbx/.config/Ankama/Retro","mine":1}')
+            outside = root / "outside.txt"
+            outside.write_text("/home/appsbx/x")
+            (home / ".pki/nssdb").mkdir(parents=True)
+            (home / ".pki/nssdb/pkcs11.txt").symlink_to(outside)
+            self.assertEqual(update_home_paths(home), 1)
+            self.assertEqual(json.loads(record.read_text()), {"location": "/home/tmp/.config/Ankama/Retro", "mine": 1})
+            self.assertEqual(outside.read_text(), "/home/appsbx/x")
+            self.assertEqual(update_home_paths(home), 0)
 
     def test_import_rejects_manifest_escape_or_missing_payload(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -347,6 +393,22 @@ class ApplicationStoreTests(unittest.TestCase):
             self.assertFalse(staged.stat().st_mode & 0o022)
             executable.write_bytes(b"changed outside store")
             self.assertEqual((store.launcher_root() / "zaap").read_bytes(), b"\x7fELF official launcher")
+
+    def test_group_writable_appdir_is_usable_after_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            source.mkdir()
+            source.chmod(0o775)
+            (source / "zaap").write_bytes(b"\x7fELFlauncher")
+            (source / "zaap").chmod(0o775)
+            store = ApplicationStore(Path(directory) / "state")
+            staged = store.stage_launcher(source)
+            self.assertEqual(store.launcher_root(), staged)
+            # Selecting it again repairs a copy staged by an older release.
+            staged.chmod(0o775)
+            self.assertIsNone(store.launcher_root())
+            store.stage_launcher(source)
+            self.assertEqual(store.launcher_root(), staged)
 
     def test_staging_rejects_external_symlink(self):
         with tempfile.TemporaryDirectory() as directory:

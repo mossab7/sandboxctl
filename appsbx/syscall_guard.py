@@ -29,7 +29,9 @@ def build_guard(destination: Path) -> Path:
         return output
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".tmp")
-    result = subprocess.run([compiler, "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-std=c11", str(GUARD_SOURCE), "-o", str(temporary)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    # Warnings differ between distribution compilers, so they must not block a
+    # launch. The test suite builds this source with -Werror instead.
+    result = subprocess.run([compiler, "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-std=c11", str(GUARD_SOURCE), "-o", str(temporary)], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode != 0:
         temporary.unlink(missing_ok=True)
         raise SyscallGuardError("could not build uname/sysinfo guard: " + result.stderr.strip()[:500])

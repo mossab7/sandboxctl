@@ -47,7 +47,7 @@ assert os.getuid() == 1000
 assert socket.gethostbyname('demo.test') == '198.51.100.1'
 with socket.create_connection(('198.51.100.1',8000), timeout=3) as s:
     assert s.recv(64) == b'appsbx'
-time.sleep(.5)
+time.sleep(2.5)
 for host in ['10.200.54.1','198.51.100.1']:
     try:
         socket.create_connection((host,8000),timeout=1).close()
@@ -85,6 +85,17 @@ def lab():
     run('nft','add','chain','ip','observe','forward','{ type filter hook forward priority -200; }')
     run('nft','add','rule','ip','observe','forward','oifname','spare',
         'ip','daddr','198.51.100.1','counter')
+    # A neighbour on the uplink must not be able to route through this host.
+    run('ip','addr','add','203.0.113.1/24','dev','spare')
+    run('ip','neigh','add','203.0.113.9','lladdr','02:00:00:00:00:09','dev','spare')
+    run(*peer,'ip','route','add','203.0.113.0/24','via','192.0.2.2')
+    run('nft','add','rule','ip','observe','forward','ip','daddr','203.0.113.9','counter')
+    run('nft','add','chain','ip','observe','sent','{ type filter hook postrouting priority 0; }')
+    run('nft','add','rule','ip','observe','sent','ip','daddr','203.0.113.9','counter')
+    forwarding = lambda name: Path('/proc/sys/net/ipv4/'+name).read_text().strip()
+    Path('/proc/sys/net/ipv4/ip_forward').write_text('1')
+    Path('/proc/sys/net/ipv4/ip_forward').write_text('0')
+    during = {}
     before = run('ip','-j','rule')
     with socket.socket() as listener, tempfile.TemporaryDirectory() as tmp:
         listener.bind(('',8000))
@@ -96,6 +107,12 @@ def lab():
             assert server.stdout.readline().strip() == 'ready'
             def disconnect():
                 if server.stdout.readline().strip() == 'connected':
+                    during['forwarding'] = [forwarding(n) for n in
+                        ('ip_forward','conf/wan0/forwarding','conf/appsbx-h54/forwarding','conf/spare/forwarding')]
+                    run(*peer,sys.executable,'-c',"import socket;"
+                        "socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b'x',('203.0.113.9',9))")
+                    during['reached'] = run('nft','list','chain','ip','observe','forward')
+                    during['sent'] = run('nft','list','chain','ip','observe','sent')
                     run('ip','link','set','wan0','down')
             thread = threading.Thread(target=disconnect,daemon=True)
             thread.start()
@@ -114,6 +131,11 @@ def lab():
             assert status == 0, status
             thread.join(timeout=2)
             assert not thread.is_alive()
+            assert during['forwarding'] == ['0','1','1','0'], during
+            assert 'ip daddr 203.0.113.9 counter packets 1 ' in during['reached'], during
+            assert 'ip daddr 203.0.113.9 counter packets 0 ' in during['sent'], during
+            assert forwarding('conf/wan0/forwarding') == forwarding('ip_forward') == '0'
+            assert not list(Path('/run/appsbx').glob('forwarding-*'))
             assert 'UP' not in json.loads(run('ip','-j','link','show','wan0'))[0]['flags']
             assert 'counter packets 0 bytes 0' in run('nft','list','chain','ip','observe','forward')
             assert run('ip','-j','rule') == before

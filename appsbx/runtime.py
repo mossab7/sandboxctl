@@ -20,7 +20,7 @@ from .host_display import HostDisplay
 from .gpu import GpuInfo, glx_card_metadata
 from .identity import Identity, ensure_profile_home
 from .syscall_guard import GUARD_NAME
-from .network import NetworkPlan
+from .network import NetworkPlan, private_bwrap_arguments
 from .profile import Profile
 from .resources import Limits
 
@@ -82,7 +82,7 @@ def _minimal_host_env() -> dict[str, str]:
 def _dest_parent_args(cpu_count: int) -> list[str]:
     args = [
         "--dir", "/etc", "--dir", "/var", "--dir", "/var/lib", "--dir", "/var/lib/dbus",
-        "--tmpfs", "/run", "--dir", "/run/appsbx", "--tmpfs", "/home", "--dir", "/home/appsbx", "--dir", "/opt",
+        "--tmpfs", "/run", "--dir", "/run/appsbx", "--tmpfs", "/home", "--dir", "/home/tmp", "--dir", "/opt",
         "--dir", "/opt/app", "--tmpfs", "/tmp", "--tmpfs", "/sys", "--proc", "/proc", "--dev", "/dev",
         "--tmpfs", "/dev/shm",
         "--dir", "/sys/devices", "--dir", "/sys/devices/system", "--dir", "/sys/devices/system/cpu",
@@ -98,14 +98,22 @@ def _dest_parent_args(cpu_count: int) -> list[str]:
     return args
 
 
+def _opt_packages(runtime_root: Path) -> list[str]:
+    try:
+        return sorted(name for name in os.listdir(runtime_root / "opt") if name != "app")
+    except FileNotFoundError:
+        return []
+
+
 def _runtime_mount_args(runtime_root: Path) -> list[str]:
     mounts: list[str] = []
     for relative, destination in (
         ("bin", "/bin"), ("lib", "/lib"), ("lib64", "/lib64"), ("usr", "/usr"),
+        ("snap", "/snap"),
         # Do not mount a read-only /opt over the /opt/app destination created
         # for the payload.  The private browser is mounted only at its own
         # nested path, leaving the independently read-only AppDir intact.
-        ("opt/google", "/opt/google"),
+        *((f"opt/{name}", f"/opt/{name}") for name in _opt_packages(runtime_root)),
     ):
         source = runtime_root / relative
         if source.is_dir():
@@ -329,13 +337,13 @@ def prepare_plan(
         # The one writable host-backed directory is the controller-created,
         # profile-private home. It starts empty and never contains copied host
         # credentials, configuration, browser data, or identity files.
-        "--bind", str(profile_home), "/home/appsbx",
-        "--setenv", "HOME", "/home/appsbx", "--setenv", "USER", "appsbx",
-        "--setenv", "LOGNAME", "appsbx", "--setenv", "PATH", "/usr/bin:/bin",
+        "--bind", str(profile_home), "/home/tmp",
+        "--setenv", "HOME", "/home/tmp", "--setenv", "USER", "tmp",
+        "--setenv", "LOGNAME", "tmp", "--setenv", "PATH", "/usr/bin:/bin",
         "--setenv", "LANG", profile.locale, "--setenv", "LC_ALL", profile.locale,
         "--setenv", "TZ", profile.timezone, "--setenv", "XDG_RUNTIME_DIR", "/run/appsbx",
-        "--setenv", "XDG_CONFIG_HOME", "/home/appsbx/.config",
-        "--setenv", "XDG_CACHE_HOME", "/home/appsbx/.cache", "--setenv", "XDG_DATA_HOME", "/home/appsbx/.local/share",
+        "--setenv", "XDG_CONFIG_HOME", "/home/tmp/.config",
+        "--setenv", "XDG_CACHE_HOME", "/home/tmp/.cache", "--setenv", "XDG_DATA_HOME", "/home/tmp/.local/share",
         # Keep GLib settings self-contained.  In particular, do not let it
         # seek a host dconf database or session bus while initializing GTK.
         "--setenv", "GSETTINGS_BACKEND", "memory", "--setenv", "GIO_USE_VFS", "local",
@@ -360,7 +368,7 @@ def prepare_plan(
         "--setenv", "APPSBX_CPU_COUNT", str(identity.cpu_count),
         "--setenv", "XKB_CONFIG_ROOT", "/usr/share/X11/xkb",
         "--setenv", "XLOCALEDIR", "/usr/share/X11/locale",
-        "--chdir", "/home/appsbx", "--",
+        "--chdir", "/home/tmp", "--",
     ])
     if pixbuf_cache is not None:
         # The cache uses paths valid inside the staged /usr tree.  Pin it so
@@ -390,7 +398,7 @@ def prepare_plan(
         with _directory(game_parent / "Retro", create=True):
             pass
         separator = argv.index("--")
-        argv[separator:separator] = ["--ro-bind", str(shared_game_root), "/home/appsbx/.config/Ankama/Retro"]
+        argv[separator:separator] = ["--ro-bind", str(shared_game_root), "/home/tmp/.config/Ankama/Retro"]
     if display_backend == "xvfb":
         # The helper and X server run inside this same mount/PID/network
         # boundary.  No host DISPLAY, Wayland socket, or Xauthority is used.
@@ -613,6 +621,19 @@ def _execute(plan: LaunchPlan, vnc_service=None) -> int:
     display mode has no VNC service, but Electron still creates GPU, renderer,
     utility, and child processes that must not survive a GUI stop or exit.
     """
+    arguments = None
+    if plan.network_mode == "stub" and plan.argv[0] == "bwrap":
+        # The root helper does this for real networking, after validation.
+        private, arguments = private_bwrap_arguments(plan.argv)
+        plan = replace(plan, argv=private)
+    try:
+        return _run_command(plan, vnc_service, () if arguments is None else (arguments,))
+    finally:
+        if arguments is not None:
+            os.close(arguments)
+
+
+def _run_command(plan: LaunchPlan, vnc_service, descriptors: tuple[int, ...]) -> int:
     command = _execution_command(plan)
     process: subprocess.Popen[object] | None = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -654,7 +675,7 @@ def _execute(plan: LaunchPlan, vnc_service=None) -> int:
         from .keyring import remember, unlock
         password, migration = unlock(*plan.keyring) if plan.keyring else (None, None)
         process = subprocess.Popen(
-            command, env=environment, pass_fds=(),
+            command, env=environment, pass_fds=descriptors,
             stdin=subprocess.PIPE if password else None,
             # sudo must retain the foreground terminal for password prompts.
             # Direct and pkexec launches still receive an independent session.

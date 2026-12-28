@@ -16,6 +16,7 @@ from appsbx.elf import prepare_runtime_bundle
 from appsbx.identity import ensure_identity
 from appsbx.profile import load_profile
 from appsbx.runtime import CPU_ROOT, execute, prepare_plan, staged_cpu_mount
+from appsbx.network import private_bwrap_arguments
 from appsbx.profile import ProfileError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,3 +178,38 @@ class IsolationBoundaries(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=5)
+
+    def _probe(self, root, command, limits=None):
+        """Run one program in a real offline sandbox whose files are in root."""
+        profile = self.profile
+        app = root / "app"
+        app.mkdir(exist_ok=True)
+        for name in ("grep", "sh"):
+            shutil.copy2(f"/bin/{name}", app / name)
+        identity = ensure_identity(profile, root / "state")
+        bundle = prepare_runtime_bundle(app, command, identity.state_dir)
+        plan = prepare_plan(profile, identity, app, command, "stub", bundle)
+        return execute(replace(plan, limits=limits) if limits else plan)
+
+    def test_host_paths_are_absent_from_process_command_lines(self):
+        with tempfile.TemporaryDirectory(prefix="appsbx-hostpath-") as directory:
+            root = Path(directory)
+            search = ["/opt/app/grep", "-qa"]
+            # The control proves that process 1 is visible and readable. The
+            # command itself is listed there, so no pattern may match itself.
+            self.assertEqual(self._probe(root, [*search, "b[w]rap", "/proc/1/cmdline"]), 0)
+            self.assertEqual(self._probe(root, [*search, "ro-[b]ind", "/proc/1/cmdline"]), 1)
+            self.assertEqual(self._probe(root, [*search, "appsbx-[h]ostpath-", "/proc/1/cmdline"]), 1)
+
+    def test_private_arguments_are_closed_before_the_application_starts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = 'for fd in /proc/self/fd/*; do case "${fd##*/}" in 0|1|2) ;; *) ' \
+                     '[ ! -e "$fd" ] || exit 9;; esac; done'
+            self.assertEqual(self._probe(Path(directory), ["/opt/app/sh", "-c", script]), 0)
+
+    def test_private_arguments_round_trip(self):
+        command = ["bwrap", "--setenv", "NAME", "two words\n", "--setenv", "EMPTY", "", "--", "/opt/app/x", "--"]
+        short, descriptor = private_bwrap_arguments(command)
+        with open(descriptor, "rb") as stream:
+            self.assertEqual(stream.read().split(b"\0")[:-1], [item.encode() for item in command[1:7]])
+        self.assertEqual(short, ["bwrap", "--args", str(descriptor), "--", "/opt/app/x", "--"])

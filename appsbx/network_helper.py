@@ -10,13 +10,16 @@ Bubblewrap command that must retain the user namespace and capability drops.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ctypes
+import fcntl
 import ipaddress
 import os
 import pwd
 from pathlib import Path
 import signal
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -30,6 +33,7 @@ try:
         NetworkPlan,
         ResourceNames,
         nft_rules,
+        private_bwrap_arguments,
         resource_names,
         subnet_for_id,
         validate_egress_name,
@@ -43,6 +47,7 @@ except ImportError:  # direct root-owned installation beside network.py
         NetworkPlan,
         ResourceNames,
         nft_rules,
+        private_bwrap_arguments,
         resource_names,
         subnet_for_id,
         validate_egress_name,
@@ -51,6 +56,8 @@ except ImportError:  # direct root-owned installation beside network.py
 
 
 RUN_DIR = Path("/run/appsbx")
+FORWARDING_RECORD = "forwarding-"
+GUARD_PREFIX = "appsbx_guard_"
 DISPLAY_MARKER = ".appsbx-private-x11"
 DISPLAY_MARKER_CONTENT = "appsbx private X11 socket directory\n"
 PROFILE_HOME_MARKER = ".appsbx-private-home"
@@ -135,7 +142,7 @@ def _validate_private_home_bind(source: str, destination: str) -> None:
     The application can write the mounted directory but cannot forge or alter
     the marker that authorizes the next real-network launch.
     """
-    if destination != "/home/appsbx":
+    if destination != "/home/tmp":
         raise NetworkError("privileged helper rejects writable mounts outside private application home")
     path = Path(source)
     parent = path.parent
@@ -216,7 +223,7 @@ def _check_bwrap_command(command: list[str]) -> None:
                 source, destination = command[index + 1], command[index + 2]
                 if destination == "/tmp/.X11-unix":
                     _validate_private_display_bind(source, destination)
-                elif destination == "/home/appsbx":
+                elif destination == "/home/tmp":
                     _validate_private_home_bind(source, destination)
                 else:
                     raise NetworkError("privileged helper rejects writable mounts outside approved private paths")
@@ -225,7 +232,7 @@ def _check_bwrap_command(command: list[str]) -> None:
         if item == "--ro-bind":
             try:
                 source, destination = command[index + 1], command[index + 2]
-                if destination == "/home/appsbx/.config/Ankama/Retro":
+                if destination == "/home/tmp/.config/Ankama/Retro":
                     source_path = Path(source).resolve(strict=True)
                     root = source_path.parents[1]
                     marker = root / ".appsbx-game-store"
@@ -276,13 +283,75 @@ def _interface_is_available(interface: str) -> None:
         raise NetworkError(f"selected egress interface is down: {interface}")
 
 
-def _check_forwarding() -> None:
+def _forwarding_path(interface: str) -> Path:
+    validate_interface_name(interface)
+    return Path("/proc/sys/net/ipv4/conf") / interface / "forwarding"
+
+
+def _global_forwarding() -> str:
+    return Path("/proc/sys/net/ipv4/ip_forward").read_text(encoding="ascii").strip()
+
+
+@contextmanager
+def _forwarding_lock():
+    RUN_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(RUN_DIR, 0o700)
+    with open(RUN_DIR / "forwarding.lock", "w", encoding="ascii") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _enable_forwarding(host_veth: str, egress: str) -> None:
+    """Forward IPv4 on one sandbox link and its egress, never system-wide.
+
+    Replies arrive on the egress interface, so it must forward too. If it did
+    not before, a guard stops its other neighbours from routing through this
+    computer. Call this only after the host link exists: _release_forwarding
+    counts those links to find out whether a sandbox still needs the change.
+    """
     try:
-        value = Path("/proc/sys/net/ipv4/ip_forward").read_text(encoding="ascii").strip()
+        with _forwarding_lock():
+            _forwarding_path(host_veth).write_text("1", encoding="ascii")
+            path = _forwarding_path(egress)
+            if path.read_text(encoding="ascii").strip() == "1":
+                return
+            table = f"{GUARD_PREFIX}{socket.if_nametoindex(egress)}"
+            record = RUN_DIR / f"{FORWARDING_RECORD}{egress}"
+            record.write_text(json.dumps({"table": table, "global": _global_forwarding()}), encoding="ascii")
+            _nft_delete("ip", table)
+            chain = ["ip", table, "forward"]
+            _run(["nft", "add", "table", "ip", table])
+            _run(["nft", "add", "chain", *chain, "{ type filter hook forward priority -149; policy accept; }"])
+            for rule in (["ct", "state", "established,related", "accept"], ["ct", "status", "dnat", "accept"],
+                         ["oifname", '"appsbx-h*"', "accept"], ["drop"]):
+                _run(["nft", "add", "rule", *chain, "iifname", f'"{egress}"', *rule])
+            # The guard is active before the first packet can be forwarded.
+            path.write_text("1", encoding="ascii")
     except OSError as exc:
-        raise NetworkError("cannot inspect IPv4 forwarding state") from exc
-    if value != "1":
-        raise NetworkError("IPv4 forwarding is disabled; refusing to change host sysctl state")
+        raise NetworkError(f"cannot enable IPv4 forwarding for the sandbox: {exc}") from exc
+
+
+def _release_forwarding() -> None:
+    """Undo _enable_forwarding once no sandbox link is left."""
+    try:
+        with _forwarding_lock():
+            if any(name.startswith("appsbx-h") for _index, name in socket.if_nameindex()):
+                return
+            for record in RUN_DIR.glob(f"{FORWARDING_RECORD}*"):
+                egress = record.name[len(FORWARDING_RECORD):]
+                saved = json.loads(record.read_text(encoding="ascii"))
+                # If someone changed the system-wide switch meanwhile, for
+                # example Docker, that setting now owns the interface.
+                if _global_forwarding() == saved["global"]:
+                    try:
+                        _forwarding_path(egress).write_text("0", encoding="ascii")
+                    except FileNotFoundError:
+                        pass  # The interface is gone, and its setting with it.
+                if str(saved["table"]).startswith(GUARD_PREFIX):
+                    _nft_delete("ip", saved["table"])
+                record.unlink()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"appsbx-net-helper: cannot restore IPv4 forwarding: {exc}", file=sys.stderr)
 
 
 def _sysctl_namespace(netns: str, key: str, value: str) -> None:
@@ -491,6 +560,7 @@ def cleanup(args: argparse.Namespace) -> int:
     _remove_policy(names, subnet_for_id(args.profile_id))
     _run(["ip", "link", "del", names.host_veth], check=False)
     _run(["ip", "netns", "del", names.netns], check=False)
+    _release_forwarding()
     return 0
 
 
@@ -507,7 +577,6 @@ def run(args: argparse.Namespace) -> int:
     validate_egress_name(args.egress)
     validate_interface_name(args.interface)
     _interface_is_available(args.interface)
-    _check_forwarding()
     if args.ipv6:
         raise NetworkError("IPv6 is disabled by policy; no IPv6 fallback is permitted")
     try:
@@ -565,6 +634,7 @@ def run(args: argparse.Namespace) -> int:
     nft_path: Path | None = None
     docker_user_rules = False
     child: subprocess.Popen[str] | None = None
+    arguments: int | None = None
     def stop_child(signum: int, _frame: object) -> None:
         if child is not None and child.poll() is None:
             child.terminate()
@@ -586,6 +656,7 @@ def run(args: argparse.Namespace) -> int:
         link_created = True
         _run(["ip", "addr", "add", f"{host}/30", "dev", names.host_veth])
         _run(["ip", "link", "set", names.host_veth, "up"])
+        _enable_forwarding(names.host_veth, definition.interface)
         _run(["ip", "netns", "exec", names.netns, "ip", "link", "set", "lo", "up"])
         _run(["ip", "netns", "exec", names.netns, "ip", "addr", "add", f"{guest}/30", "dev", names.guest_veth])
         _run(["ip", "netns", "exec", names.netns, "ip", "link", "set", names.guest_veth, "up"])
@@ -631,22 +702,26 @@ def run(args: argparse.Namespace) -> int:
         # change real/effective IDs and clear supplementary groups. Doing the
         # group transition after nsenter's --setuid/--setgid would make
         # setpriv non-root and causes EPERM on setgroups(2).
-        payload = args.command
+        # The complete command was validated above. Host paths stay out of it.
+        payload, arguments = private_bwrap_arguments(args.command)
         if args.limits is not None:
             # Only the unprivileged workload enters the user scope. The
             # parent retains its cleanup budget even after a workload OOM.
             payload = _scope_payload(payload, args.limits, exec_uid,
                                      os.stat("/run/netns/" + names.netns).st_ino)
         child_command = _child_command(names.netns, exec_uid, exec_gid, payload)
-        child = subprocess.Popen(child_command, text=True,
+        child = subprocess.Popen(child_command, text=True, pass_fds=(arguments,),
                                  env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
         return child.wait()
     finally:
         if child is not None and child.poll() is None:
             child.terminate()
             child.wait()
+        if arguments is not None:
+            os.close(arguments)
         if link_created:
             _run(["ip", "link", "del", names.host_veth], check=False)
+            _release_forwarding()
         if docker_user_rules:
             _remove_docker_user_rules(args.profile_id)
         if firewall_created:

@@ -43,7 +43,6 @@ def probe_capabilities() -> list[Capability]:
         ("x11vnc", "private Xvfb-to-VNC bridge server"),
         ("vncviewer", "host-desktop VNC viewer for private displays"),
         ("xtigervncviewer", "alternate host-desktop VNC viewer"),
-        ("google-chrome", "private staged HTTP(S) URL broker browser"),
         ("weston", "Wayland compositor backend"),
         ("Xwayland", "X11-on-Wayland display backend"),
     ):

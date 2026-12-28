@@ -220,8 +220,9 @@ Then inspect the plan without executing it:
   -- /opt/app/zaap
 ```
 
-Real execution requires IPv4 forwarding to already be enabled and a narrow
-sudoers rule for the root-owned helper. The helper disables IPv6 in the guest,
+Real execution requires a narrow sudoers rule for the root-owned helper. The
+helper enables IPv4 forwarding only for the sandbox link and its egress
+interface, and restores it after the last sandbox. It also disables IPv6 in the guest,
 uses only the configured DNS servers, drops all non-selected egress traffic,
 and cleans up the namespace/veth/rules after the child exits. Do not test it
 on a production host until the administrator has reviewed the generated plan.
@@ -389,7 +390,7 @@ fallback; do not add a host D-Bus bind merely to hide those diagnostics.
 For real mode, install the updated root-owned helper after reviewing it. The
 helper rejects generic writable/device binds and permits only the
 controller-created, owner-only Xvfb socket directory at `/tmp/.X11-unix` and
-the marker-validated, per-profile application home at `/home/appsbx`:
+the marker-validated, per-profile application home at `/home/tmp`:
 
 ```text
 sudo install -o root -g root -m 0755 appsbx/network_helper.py /usr/libexec/appsbx-net-helper

@@ -22,6 +22,7 @@ import tempfile
 from typing import Iterable
 
 from .artifacts import ArtifactStore
+from .browser import Browser, BrowserError, select_browser
 from .gpu import GpuInfo, gpu_cache_key
 from .syscall_guard import SyscallGuardError, build_guard
 
@@ -42,10 +43,8 @@ DT_STRSZ = 10
 DT_RPATH = 15
 DT_RUNPATH = 29
 # Bump whenever the staged runtime contract changes.
-BUNDLE_VERSION = 50
+BUNDLE_VERSION = 52  # 52: the sandbox home is /home/tmp.
 VNC_BUNDLE_VERSION = 1
-GOOGLE_CHROME_ROOT = Path("/opt/google/chrome")
-GOOGLE_CHROME_EXECUTABLE = GOOGLE_CHROME_ROOT / "chrome"
 
 MINIMAL_FONTCONFIG = """<?xml version=\"1.0\"?>
 <fontconfig>
@@ -406,36 +405,104 @@ def _write_private_xdg_settings(bundle_root: Path) -> Path:
     return path
 
 
-def _private_browser_source() -> Path:
-    """Return the fixed browser payload used by the private URL broker.
+def _private_browser_source() -> Browser:
+    """Return the browser payload used by the private URL broker.
 
-    The caller stages this package tree into the per-profile runtime.  It is
-    never bind-mounted from ``/opt`` and it never receives a host browser
+    The caller stages this program tree into the per-profile runtime. It is
+    never bind-mounted from the host and it never receives a host browser
     profile, desktop service, or host network namespace.
     """
     try:
-        root = GOOGLE_CHROME_ROOT.resolve(strict=True)
-        executable = GOOGLE_CHROME_EXECUTABLE.resolve(strict=True)
-    except OSError as exc:
-        raise ELFError(
-            "private URL broker requires Google Chrome at /opt/google/chrome; "
-            "install it separately or use --url-broker off"
-        ) from exc
-    if (
-        root != GOOGLE_CHROME_ROOT
-        or not root.is_dir()
-        or not _within(executable, root)
-        or not executable.is_file()
-        or not os.access(executable, os.X_OK)
-    ):
-        raise ELFError("private URL broker browser payload is invalid")
-    return executable
+        browser, note = select_browser()
+    except BrowserError as exc:
+        raise ELFError(str(exc)) from exc
+    if note:
+        print(f"[APPSBX BROWSER] {note}", flush=True)
+    return browser
 
 
-def _write_private_xdg_open(bundle_root: Path, browser: Path, *, launcher2: bool = False) -> Path:
+def _browser_modules(browser: Browser) -> list[Path]:
+    """Return the ELF files whose dependencies the browser needs to start."""
+    modules = [browser.executable]
+    if browser.family == "firefox":
+        # Firefox loads these with dlopen(), outside the executable's closure.
+        try:
+            names = (browser.root / "dependentlibs.list").read_text(encoding="ascii").split()
+        except (OSError, UnicodeError) as exc:
+            raise ELFError("private browser is missing its Firefox library list") from exc
+        for name in names:
+            if Path(name).name != name or not (browser.root / name).is_file():
+                raise ELFError("private browser has an invalid Firefox library list")
+            modules.append(browser.root / name)
+    return modules
+
+
+FIREFOX_BUS_CONFIG = """<busconfig>
+  <type>session</type>
+  <listen>unix:path=/run/appsbx/browser-bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow user="*"/>
+    <allow own_prefix="org.mozilla"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def _write_login_handler(bundle_root: Path) -> None:
+    """Let Firefox, which ignores xdg-open, find the sandbox's login callback."""
+    folder = bundle_root / "usr/share/applications"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o755)
+    (folder / "appsbx-login.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Ankama Launcher\n"
+        "Exec=/usr/bin/xdg-open %u\nNoDisplay=true\nMimeType=x-scheme-handler/zaap;\n",
+        encoding="utf-8",
+    )
+    (folder / "mimeinfo.cache").write_text(
+        "[MIME Cache]\nx-scheme-handler/zaap=appsbx-login.desktop;\n", encoding="utf-8")
+
+
+def _browser_command(browser: Browser) -> str:
+    """Return the shell lines that open the validated $url."""
+    path = "/" + str(browser.executable.resolve().relative_to("/"))
+    if browser.family == "firefox":
+        # Firefox hands a new link to its running window over D-Bus. This bus
+        # exists only inside the sandbox and carries only Firefox names. The
+        # alternative, X11 messages on a shared desktop display, could deliver
+        # a login link to another sandbox's browser.
+        return (
+            f"broker_home=\"$HOME/.local/share/{browser.profile_directory}\"\n"
+            "mkdir -p \"$broker_home\"\n"
+            "[ -e \"$broker_home/user.js\" ] || cat >\"$broker_home/user.js\" <<'PREFS'\n"
+            "user_pref(\"browser.aboutwelcome.enabled\", false);\n"
+            "user_pref(\"browser.shell.checkDefaultBrowser\", false);\n"
+            "user_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\n"
+            "PREFS\n"
+            "[ -S /run/appsbx/browser-bus ] || /usr/bin/dbus-daemon --fork --nopidfile "
+            "--config-file=/usr/bin/appsbx-browser-bus.conf >/dev/null 2>&1 || :\n"
+            "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/appsbx/browser-bus\n"
+            "export MOZ_DBUS_REMOTE=1 MOZ_CRASHREPORTER_DISABLE=1\n"
+            f"\"{path}\" --profile \"$broker_home\" --new-tab \"$url\" "
+        )
+    return (
+        f"broker_home=\"$HOME/.local/share/{browser.profile_directory}\"\n"
+        "mkdir -p \"$broker_home\"\n"
+        # Chrome's setuid sandbox cannot be used from an unprivileged
+        # Bubblewrap user namespace because its staged file is deliberately
+        # not host-root-owned.  Do not use --no-sandbox: the outer Bubblewrap
+        # mount/user/PID/IPC/UTS/cgroup/network boundary remains mandatory.
+        f"\"{path}\" --disable-setuid-sandbox --no-first-run "
+        "--no-default-browser-check --disable-background-mode --password-store=basic "
+        "--user-data-dir=\"$broker_home\" -- \"$url\" "
+    )
+
+
+def _write_private_xdg_open(bundle_root: Path, browser: Browser, *, launcher2: bool = False) -> Path:
     """Write a narrow in-sandbox replacement for ``xdg-open``.
 
-    Web links open in private Chrome. Only Launcher 2 gets its dedicated
+    Web links open in the private browser. Only Launcher 2 gets its dedicated
     login callback, passed as one argument to the same read-only executable.
     The launcher validates the OAuth response and owns the single-instance lock.
     """
@@ -448,7 +515,6 @@ def _write_private_xdg_open(bundle_root: Path, browser: Path, *, launcher2: bool
     ;;
 esac
 """ if launcher2 else ""
-    browser_path = "/" + str(browser.resolve().relative_to("/"))
     path = bundle_root / "usr" / "bin" / "xdg-open"
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     path.write_text(
@@ -471,15 +537,7 @@ esac
         "    echo 'appsbx xdg-open: blocked malformed URL' >&2; exit 64 ;;\n"
         "esac\n"
         "umask 077\n"
-        "broker_home=\"$HOME/.local/share/appsbx-url-browser\"\n"
-        "mkdir -p \"$broker_home\"\n"
-        # Chrome's setuid sandbox cannot be used from an unprivileged
-        # Bubblewrap user namespace because its staged file is deliberately
-        # not host-root-owned.  Do not use --no-sandbox: the outer Bubblewrap
-        # mount/user/PID/IPC/UTS/cgroup/network boundary remains mandatory.
-        f"\"{browser_path}\" --disable-setuid-sandbox --no-first-run "
-        "--no-default-browser-check --disable-background-mode --password-store=basic "
-        "--user-data-dir=\"$broker_home\" -- \"$url\" "
+        f"{_browser_command(browser)}"
         ">/tmp/appsbx-url-browser.log 2>&1 < /dev/null &\n"
         "exit 0\n",
         encoding="utf-8",
@@ -617,8 +675,13 @@ def _stage_resource_tree(
     bundle_root: Path,
     allowed_roots: tuple[Path, ...],
     *, store: ArtifactStore | None = None,
+    drop_external_links: bool = False,
 ) -> None:
-    """Copy a fixed data tree while rejecting symlinks that escape it."""
+    """Copy a fixed data tree while rejecting symlinks that escape it.
+
+    Distribution browsers link to optional system dictionaries and settings.
+    ``drop_external_links`` omits those links instead of rejecting the tree.
+    """
     try:
         resolved = source.resolve(strict=True)
     except OSError as exc:
@@ -637,8 +700,12 @@ def _stage_resource_tree(
                     try:
                         target = Path(entry.path).resolve(strict=True)
                     except (OSError, RuntimeError) as exc:
+                        if drop_external_links:
+                            continue
                         raise ELFError(f"display data contains a broken symlink: {entry.path}") from exc
                     if not any(_within(target, approved) for approved in allowed_roots):
+                        if drop_external_links:
+                            continue
                         raise ELFError(f"display data symlink leaves approved roots: {entry.path}")
                     dest.symlink_to(os.readlink(entry.path))
                 elif entry.is_dir(follow_symlinks=False):
@@ -787,7 +854,7 @@ case \"${{1-}}\" in
     ;;
 esac
 printf '%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on'
-printf '%s\\n' 'virtualfs {blocks} 0 {blocks} 0% /home/appsbx'
+printf '%s\\n' 'virtualfs {blocks} 0 {blocks} 0% /home/tmp'
 """
 
 
@@ -805,9 +872,9 @@ def zaap_start_script() -> str:
     return """#!/bin/sh
 # Generated by appsbx.  Zaap's first-install fallback for Dofus Retro.
 set -eu
-game_root=/home/appsbx/.local/share/Ankama/Games/retro
+game_root=/home/tmp/.local/share/Ankama/Games/retro
 if [ ! -x "$game_root/dofus1electron" ]; then
-    game_root=/home/appsbx/.config/Ankama/Retro
+    game_root=/home/tmp/.config/Ankama/Retro
 fi
 game="$game_root/dofus1electron"
 if [ ! -x "$game" ]; then
@@ -860,7 +927,8 @@ def prepare_runtime_bundle(
     display_executable = _display_executable() if display_backend == "xvfb" else None
     if display_backend == "xvfb" and display_executable is None:
         raise ELFError("display backend xvfb requested, but /usr/bin/Xvfb is not installed")
-    browser_executable = _private_browser_source() if url_broker else None
+    browser = _private_browser_source() if url_broker else None
+    browser_executable = browser.executable if browser is not None else None
     modern = app_root / "ankama-launcher-2"
     launcher2 = modern.is_file() and modern.samefile(entrypoint)
     key = _bundle_key(entrypoint)
@@ -870,9 +938,9 @@ def prepare_runtime_bundle(
     if software_glx:
         display_key += "-swrast"
     gpu_key = f"gpu-v2-{gpu_cache_key(gpu_info)}" if gpu_info is not None else "gpu-none"
-    broker_key = "browser" if browser_executable is not None else "nobrowser"
-    if launcher2 and browser_executable is not None:
-        broker_key = "browser-login-v1"
+    broker_key = f"browser-{browser.cache_key}" if browser is not None else "nobrowser"
+    if launcher2 and browser is not None:
+        broker_key += "-login-v1"
     trace_key = "trace" if trace_hardware else "notrace"
     if launcher2:
         trace_key += "-keyring2-retro1"
@@ -1003,7 +1071,7 @@ def prepare_runtime_bundle(
                 "#!/bin/sh\n"
                 "exec /usr/bin/strace -ff -tt -s 256 "
                 "-e trace=uname,sysinfo,sched_getaffinity,openat,openat2,readlink,readlinkat,statx,access,ioctl "
-                "-o /home/appsbx/hardware-trace "
+                "-o /home/tmp/hardware-trace "
                 "-E LD_PRELOAD=/usr/lib/appsbx/libappsbx-syscall-guard.so -- \"$@\"\n",
                 encoding="utf-8",
             )
@@ -1155,13 +1223,14 @@ def prepare_runtime_bundle(
             _write_gpu_sysfs_view(temporary, gpu_info)
         _write_private_xdg_settings(temporary)
         staged_browser = None
-        if browser_executable is not None:
+        if browser is not None:
             # Copy the browser package as data first.  Its local resources and
-            # shared objects remain under the exact private /opt path expected
-            # by Chromium; system dependencies are resolved below and staged
+            # shared objects keep the exact paths that they
+            # have on the host; system dependencies are resolved below and staged
             # individually from approved library roots.
-            _stage_resource_tree(GOOGLE_CHROME_ROOT, temporary, (GOOGLE_CHROME_ROOT,), store=store)
-            browser_queue = [browser_executable]
+            _stage_resource_tree(browser.root, temporary, (browser.root,), store=store,
+                                 drop_external_links=True)
+            browser_queue = _browser_modules(browser)
             browser_visited: set[Path] = set()
             while browser_queue:
                 current = browser_queue.pop().resolve()
@@ -1173,7 +1242,7 @@ def prepare_runtime_bundle(
                 if info.interpreter:
                     names.append(info.interpreter)
                 for name in names:
-                    dependency = _resolve_dependency(name, current, (GOOGLE_CHROME_ROOT,), info.search_paths)
+                    dependency = _resolve_dependency(name, current, (browser.root,), info.search_paths)
                     if dependency is None:
                         raise ELFError(f"unresolved private-browser dependency: {name}")
                     source, is_browser_file = dependency
@@ -1181,7 +1250,26 @@ def prepare_runtime_bundle(
                         _stage_host_path(source, temporary, staged, store=store)
                     browser_queue.append(source)
             staged_browser = temporary / browser_executable.relative_to("/")
-            _write_private_xdg_open(temporary, browser_executable, launcher2=launcher2)
+            _write_private_xdg_open(temporary, browser, launcher2=launcher2)
+            if browser.family == "firefox":
+                daemon = _display_helper_source(Path("/usr/bin/dbus-daemon"))
+                if daemon is None:
+                    raise ELFError("Firefox in a sandbox requires dbus-daemon")
+                _stage_host_path(daemon, temporary, staged, SYSTEM_EXECUTABLE_ROOTS + SYSTEM_LIBRARY_ROOTS, store=store)
+                queue.append(daemon)
+                (temporary / "usr/bin/appsbx-browser-bus.conf").write_text(FIREFOX_BUS_CONFIG, encoding="ascii")
+                if launcher2:
+                    _write_login_handler(temporary)
+                    # GLib starts the handler through this helper where the
+                    # distribution ships one, and through /bin/sh otherwise.
+                    starter = _find_system_library("glib-2.0/gio-launch-desktop")
+                    libexec = Path("/usr/libexec")
+                    if starter is None and (libexec / "gio-launch-desktop").is_file():
+                        starter = libexec / "gio-launch-desktop"
+                    if starter is not None:
+                        starter = starter.resolve(strict=True)  # GLib looks under /usr on merged-usr.
+                        _stage_host_path(starter, temporary, staged, SYSTEM_LIBRARY_ROOTS + (libexec,), store=store)
+                        queue.append(starter)
         df_helper = temporary / "usr" / "bin" / "df"
         df_helper.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
         df_helper.write_text(df_script, encoding="utf-8")
@@ -1216,6 +1304,8 @@ def prepare_runtime_bundle(
         if display_executable is not None:
             display_script = temporary / "usr" / "bin" / "appsbx-xvfb-exec"
             display_script.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            # Bubblewrap's --cap-drop ALL already empties the bounding set. Newer
+            # setpriv versions fail when asked to drop it again without CAP_SETPCAP.
             display_script.write_text(
                 """#!/bin/sh
 set -eu
@@ -1240,7 +1330,7 @@ while [ "$i" -lt 100 ]; do
         export DISPLAY="$display"
         exec /usr/bin/setpriv \
             --nnp \
-            --bounding-set=-all --inh-caps=-all \
+            --inh-caps=-all \
             --ambient-caps=-all -- "$@"
     fi
     if ! kill -0 "$server" 2>/dev/null; then

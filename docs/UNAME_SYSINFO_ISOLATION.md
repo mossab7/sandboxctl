@@ -11,10 +11,13 @@ Each runtime bundle contains a small x86-64 shared object,
 `/usr/lib/appsbx/libappsbx-syscall-guard.so`. Bubblewrap sets `LD_PRELOAD` only
 for the payload exec, never for Bubblewrap itself. Its constructor installs a
 seccomp user-notification filter for `uname`, `sysinfo`, and
-`sched_getaffinity`, then forks
-a private broker in the same PID/user namespace. The broker writes a synthetic
-`struct utsname` or `struct sysinfo` to the caller with `process_vm_writev` and
-returns the normal syscall result. Invalid target pointers return `EFAULT`.
+`sched_getaffinity`, then forks. The payload continues in the child and the
+original process becomes a private broker in the same PID/user namespace. The
+broker writes a synthetic `struct utsname` or `struct sysinfo` to the caller
+with `process_vm_writev` and returns the normal syscall result. Yama's
+`ptrace_scope=1`, the Ubuntu default, permits this only for descendants of the
+broker. As a child subreaper the broker also adopts orphaned processes. It
+forwards signals and ends with the payload's own exit status. Invalid target pointers return `EFAULT`.
 
 The filter is inherited by Electron, Chromium, Dofus, and ordinary child
 processes. Consequently both libc wrappers and explicit `syscall(SYS_uname)` /

@@ -64,6 +64,7 @@ from appsbx.profile import Profile, ProfileError, load_profile
 from appsbx.probe import category_report, current_observations, host_denylist, leak_categories
 from appsbx.rootfs import inspect_appimage, extraction_command
 from appsbx.runtime import LaunchPlan, _authorization_prefix, _execution_command, build_vnc_bridge_command, execute, prepare_plan
+from appsbx.browser import Browser
 from appsbx.syscall_guard import GUARD_NAME
 from appsbx.state import StateError, record_egress, require_egress_consistency
 
@@ -449,13 +450,13 @@ class NetworkTests(unittest.TestCase):
                 "--uid", "1000", "--gid", "1000",
             ]
             with mock.patch.dict(os.environ, {}, clear=True):
-                network_helper._check_bwrap_command(base + ["--bind", str(home), "/home/appsbx"])
+                network_helper._check_bwrap_command(base + ["--bind", str(home), "/home/tmp"])
                 with self.assertRaises(NetworkError):
                     network_helper._check_bwrap_command(base + ["--bind", str(home), "/home/other"])
             marker.unlink()
             with mock.patch.dict(os.environ, {}, clear=True):
                 with self.assertRaises(NetworkError):
-                    network_helper._check_bwrap_command(base + ["--bind", str(home), "/home/appsbx"])
+                    network_helper._check_bwrap_command(base + ["--bind", str(home), "/home/tmp"])
 
     def test_privileged_helper_allows_only_verified_shared_game_mount(self):
         from appsbx import network_helper
@@ -471,9 +472,9 @@ class NetworkTests(unittest.TestCase):
                 "bwrap", "--die-with-parent", "--unshare-user", "--cap-drop", "ALL", "--clearenv",
                 "--uid", "1000", "--gid", "1000",
             ]
-            network_helper._check_bwrap_command(base + ["--ro-bind", str(game), "/home/appsbx/.config/Ankama/Retro"])
+            network_helper._check_bwrap_command(base + ["--ro-bind", str(game), "/home/tmp/.config/Ankama/Retro"])
             with self.assertRaises(NetworkError):
-                network_helper._check_bwrap_command(base + ["--ro-bind", str(root), "/home/appsbx/.config/Ankama/Retro"])
+                network_helper._check_bwrap_command(base + ["--ro-bind", str(root), "/home/tmp/.config/Ankama/Retro"])
 
     def test_helper_rejects_down_selected_egress(self):
         from appsbx import network_helper
@@ -791,7 +792,7 @@ class RuntimeTests(unittest.TestCase):
                 ("--setenv", "APPSBX_CPU_COUNT", str(identity.cpu_count)),
                 zip(stub.argv, stub.argv[1:], stub.argv[2:]),
             )
-            self.assertIn(("--bind", str(identity.home_dir), "/home/appsbx"), zip(stub.argv, stub.argv[1:], stub.argv[2:]))
+            self.assertIn(("--bind", str(identity.home_dir), "/home/tmp"), zip(stub.argv, stub.argv[1:], stub.argv[2:]))
             self.assertTrue(any(item.startswith(str(bundle.root) + "/") for item in stub.argv))
             self.assertTrue((bundle.root / "usr").is_dir() or (bundle.root / "lib").is_dir())
             self.assertTrue((bundle.root / "etc" / "appsbx-fonts.conf").is_file())
@@ -873,7 +874,7 @@ class RuntimeTests(unittest.TestCase):
             helper = bundle.root / "usr" / "bin" / "df"
             self.assertTrue(helper.is_file())
             self.assertTrue(os.access(helper, os.X_OK))
-            self.assertIn("virtualfs 52428800 0 52428800 0% /home/appsbx", helper.read_text())
+            self.assertIn("virtualfs 52428800 0 52428800 0% /home/tmp", helper.read_text())
 
     def test_runtime_bundle_contains_fixed_zaap_first_install_launcher(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -889,7 +890,7 @@ class RuntimeTests(unittest.TestCase):
             body = helper.read_text(encoding="utf-8")
             self.assertEqual(body, zaap_start_script())
             self.assertIn('exec "$game" "$@"', body)
-            self.assertIn('/home/appsbx/.config/Ankama/Retro', body)
+            self.assertIn('/home/tmp/.config/Ankama/Retro', body)
             self.assertNotIn('eval ', body)
             self.assertNotIn('/bin/sh -c', body)
 
@@ -911,7 +912,7 @@ class RuntimeTests(unittest.TestCase):
             root = Path(directory) / "runtime"
             browser = Path(directory) / "browser"
             browser.write_text("placeholder", encoding="ascii")
-            helper = _write_private_xdg_open(root, browser)
+            helper = _write_private_xdg_open(root, Browser("chrome", "chromium", browser.parent, browser))
             body = helper.read_text(encoding="utf-8")
             self.assertTrue(os.access(helper, os.X_OK))
             self.assertIn("http://*|https://*", body)
@@ -945,7 +946,8 @@ class RuntimeTests(unittest.TestCase):
                 exec xdg-open "$EXPECTED"
             """]
             bundle = prepare_runtime_bundle(app, command, identity.state_dir)
-            _write_private_xdg_open(bundle.root, Path("/opt/browser"), launcher2=True)
+            _write_private_xdg_open(bundle.root, Browser("chrome", "chromium", Path("/opt"), Path("/opt/browser")),
+                                    launcher2=True)
             plan = prepare_plan(profile, identity, app, command, "stub", bundle)
             self.assertEqual(execute(plan), 0)
             self.assertTrue((identity.home_dir / "delivered").exists())

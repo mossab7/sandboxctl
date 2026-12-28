@@ -163,7 +163,10 @@ if QT_AVAILABLE:
                 # controller/VNC viewer. runtime.execute() supplies a clean
                 # environment to the sandboxed application.
                 for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
-                             "DBUS_SESSION_BUS_ADDRESS"):
+                             "DBUS_SESSION_BUS_ADDRESS",
+                             # Needed only to look up the default browser.
+                             "HOME", "XDG_CURRENT_DESKTOP", "XDG_CONFIG_HOME",
+                             "XDG_CONFIG_DIRS", "XDG_DATA_DIRS"):
                     value = os.environ.get(name)
                     if value:
                         environment.insert(name, value)

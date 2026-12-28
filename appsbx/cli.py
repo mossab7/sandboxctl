@@ -27,7 +27,7 @@ from .rootfs import inspect_appimage
 from .resources import verify_home_volume, add_limits, requested_limits, resource_plan
 from .runtime import build_vnc_bridge_command, prepare_plan
 from .state import record_egress, require_egress_consistency
-from .app_store import ApplicationStore, StorageError
+from .app_store import ApplicationStore, StorageError, update_home_paths
 
 
 PROFILES = PROJECT_ROOT / "profiles"
@@ -249,6 +249,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         url_broker = "browser" if display_backend == "xvfb" and not args.software_glx else "off"
     if url_broker == "browser" and display_backend not in {"xvfb", "host"}:
         raise ProfileError("--url-broker browser requires --display host, xvfb, or xvfb-vnc")
+    update_home_paths(identity.home_dir)
     application_store = ApplicationStore(STATE)
     shared_snapshot = None if args.private_game else application_store.game_root()
     if shared_snapshot is None and not args.private_game:

@@ -68,7 +68,7 @@ JavaScript hooks.
                          │
                          ├── read-only extracted AppImage root
                          ├── synthetic /etc, /proc subset, and identity files
-                         ├── marker-validated per-profile /home/appsbx only
+                         ├── marker-validated per-profile /home/tmp only
                          ├── private /run, /tmp, /sys, /dev view
                          └── Electron ──> dofus1electron and all descendants
 ```
@@ -163,7 +163,7 @@ dispatches through host `xdg-open`, host D-Bus, or a host browser.
   read-only. Synthetic identity files are mounted directly from the private
   profile state as read-only regular files; no identity descriptors are
   inherited by the application or bubblewrap, avoiding descriptor-lifetime
-  and cleanup failures. `/home/appsbx` is the one persistent writable bind;
+  and cleanup failures. `/home/tmp` is the one persistent writable bind;
   it is profile-specific and has no host parent visible inside the namespace.
 - `appsbx.elf`: when the private URL broker is requested for Xvfb, stages the
   fixed Chrome package and its ELF closure into the runtime, generates a
@@ -173,8 +173,8 @@ dispatches through host `xdg-open`, host D-Bus, or a host browser.
 - `appsbx.network`: validates egress definitions, creates deterministic /30
   veth/policy-route plans, renders scoped nftables rules, and writes private
   DNS configuration. `StubNetworkBackend` performs no privileged operation.
-- `appsbx.network_helper`: root-only executor. It checks the selected link and
-  existing host IPv4 forwarding state, creates one namespace/veth pair, adds
+- `appsbx.network_helper`: root-only executor. It checks the selected link,
+  creates one namespace/veth pair, enables IPv4 forwarding on it, adds
   the profile source policy table plus an unreachable fallback guard, applies
   scoped IPv4 NAT/filter and IPv6-drop rules, disables IPv6 in the guest, runs
   the required Bubblewrap command inside the namespace, and removes all
@@ -194,8 +194,9 @@ application argument. The implemented helper:
 - create one named network namespace and veth pair per profile;
 - put the guest side in the namespace and assign a profile-specific private
   subnet;
-- requires host IPv4 forwarding to already be enabled; it does not alter the
-  host sysctl;
+- enables IPv4 forwarding only for the host veth and the egress interface, never
+  system-wide, with a guard that stops other hosts from routing through an
+  interface that did not forward before; restores it after the last sandbox;
 - use a dedicated route table and policy rule per profile;
 - install firewall rules that accept only the veth path and the selected
   egress, with an explicit drop when the egress disappears;
@@ -268,9 +269,8 @@ tested on a normal desktop with the exact Electron build. In particular:
 - native addons and direct syscalls can bypass JavaScript replacement;
 - a child can escape the intended environment if it gains a host file
   descriptor, socket, device, or overly broad bind;
-- the real backend requires an administrator-installed root-owned helper and
-  pre-enabled host IPv4 forwarding; this checkout does not perform those
-  privileged setup steps;
+- the real backend requires an administrator-installed root-owned helper;
+  running this checkout does not install it;
 - there is no seccomp allowlist or GPU isolation, and no claim of hiding all
   CPU/RAM/kernel characteristics;
 - the inspection tracer was injected after startup in one successful run, so

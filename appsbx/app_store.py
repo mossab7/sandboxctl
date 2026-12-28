@@ -28,6 +28,16 @@ from .rootfs import RootfsError, extract_appimage, inspect_appimage
 STORE_MARKER = ".appsbx-game-store"
 LAUNCHER_MARKER = ".appsbx-launcher-store"
 GAME_RELATIVE = Path(".config/Ankama/Retro")
+SANDBOX_HOME = "/home/tmp"
+OLD_SANDBOX_HOME = "/home/appsbx"
+# Files that keep absolute paths into the sandbox home between launches.
+HOME_PATH_RECORDS = (
+    ".config/zaap/repositories/production/*/*/release.json",
+    ".config/Dofus Retro/Pepper Data/Shockwave Flash/WritableRoot/#Security/FlashPlayerTrust/*.cfg",
+    ".local/share/appsbx-url-browser-*/extensions.json",
+    ".local/share/appsbx-url-browser-*/pkcs11.txt",
+    ".pki/nssdb/pkcs11.txt",
+)
 GAME_VIEW_MARKER = ".appsbx-game-view.json"
 RETRO_REPOSITORY_RELATIVE = Path(".config/zaap/repositories/production/retro")
 RETRO_PUBLIC_ASSETS = (
@@ -157,6 +167,27 @@ def _write_json(path: Path, data: object):
         output.write((json.dumps(data, sort_keys=True) + "\n").encode())
 
 
+def update_home_paths(home: Path) -> int:
+    """Point records saved under the previous sandbox home at the current one.
+
+    Without this the launcher would look for its installed games in a folder
+    that no longer exists.  Links and unreadable files are left alone.
+    """
+    old, new = (OLD_SANDBOX_HOME + "/").encode(), (SANDBOX_HOME + "/").encode()
+    changed = 0
+    for pattern in HOME_PATH_RECORDS:
+        for path in sorted(home.glob(pattern)):
+            try:
+                contents = _read(path)
+            except (OSError, ProfileError):
+                continue
+            if old in contents:
+                with _publish(path) as output:
+                    output.write(contents.replace(old, new))
+                changed += 1
+    return changed
+
+
 def _finish_view(view: Path):
     pending = view / (GAME_VIEW_MARKER + ".pending")
     try:
@@ -240,6 +271,9 @@ class ApplicationStore:
 
     @staticmethod
     def _tighten_tree(root: Path) -> None:
+        # Include the root itself: launcher_root() rejects a group-writable
+        # directory, which is what a umask of 002 produces.
+        os.chmod(root, 0o755)
         for path in sorted(root.rglob("*"), reverse=True):
             if path.is_symlink():
                 continue
@@ -303,6 +337,9 @@ class ApplicationStore:
             target_name = f"zaap-{digest}"
             target = self.launchers / target_name
             if target.exists():
+                # Repair copies staged before the root's mode was tightened.
+                if not target.is_symlink():
+                    os.chmod(target, 0o755)
                 shutil.rmtree(temporary)
             else:
                 os.replace(staged, target)
@@ -423,6 +460,8 @@ class ApplicationStore:
             "isInstalling", "isUpdating", "isRepairing", "isDirty", "repositoryVersion", "version",
         } and type(value) in (str, int, bool)}
         record["name"] = release
+        # Shared records may have been saved under a previous sandbox home.
+        record["location"] = f"{SANDBOX_HOME}/{GAME_RELATIVE}"
         record["id"] = "retro" + release
         fragments = raw.get("installedFragments")
         if isinstance(fragments, list):
@@ -468,7 +507,7 @@ class ApplicationStore:
         record = {
             "name": release,
             "_schemaVersion": 1, "gameId": game_id, "gameName": "Retro", "gameOrder": game_order,
-            "gameUid": "retro", "location": "/home/appsbx/.config/Ankama/Retro",
+            "gameUid": "retro", "location": f"{SANDBOX_HOME}/{GAME_RELATIVE}",
             "installedFragments": fragments, "isInstalling": False, "isUpdating": False,
             "isRepairing": False, "isDirty": False,
             "repositoryVersion": repository_version, "version": version,
@@ -507,10 +546,16 @@ class ApplicationStore:
             raise ProfileError("profile launcher repository is unsafe")
         # Fill only missing public metadata; never replace launcher-owned data.
         public = self._public_release(envelope)
+        information, details = target_root / "information.json", target_root / "data/release.json"
+        # The seeded display data is only a placeholder. With a current version
+        # beside it the launcher would keep the placeholder and not show the
+        # game, so leave the version empty to make it download the real data.
+        public["information"]["version"] = ""
+        self._expire_placeholder(information, details, public["data_release"])
         files = {
             target: public["record"],
-            target_root / "information.json": public["information"],
-            target_root / "data/release.json": public["data_release"],
+            information: public["information"],
+            details: public["data_release"],
         }
         for output, contents in files.items():
             if output.exists() and output == target:
@@ -527,6 +572,19 @@ class ApplicationStore:
         if assets_root == expected and Path(expected).name == expected:
             for relative in RETRO_PUBLIC_ASSETS:
                 self._copy_asset(self.games / assets_root / relative, target_root / relative, 0o600)
+
+    @staticmethod
+    def _expire_placeholder(information: Path, details: Path, placeholder: object) -> None:
+        """Repair homes where an older release marked the placeholder current."""
+        try:
+            saved = json.loads(_read(information))
+            if json.loads(_read(details)) != placeholder or not isinstance(saved, dict) or not saved.get("version"):
+                return
+        except ProfileError:
+            raise
+        except (OSError, ValueError, TypeError):
+            return
+        _write_json(information, {"_schemaVersion": 1, "version": ""})
 
     @staticmethod
     def _copy_asset(source: Path, target: Path, mode: int):

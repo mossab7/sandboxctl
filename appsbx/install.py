@@ -19,14 +19,39 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from typing import Iterable
 
 from .capabilities import capability_dicts
 from .app_store import ApplicationStore
+from .browser import BrowserError, select_browser
+from .syscall_guard import SyscallGuardError, build_guard
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_RELATIVE = Path("apps/zaap.AppDir")
+SYSTEM_STATE_ROOT = Path("/var/lib/appsbx")
+APPARMOR_DIRECTORY = Path("/etc/apparmor.d")
+APPARMOR_RESTRICTION = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+BWRAP_PROFILE = """# Managed by appsbx installer
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+"""
+BWRAP_QUESTION = """
+This system blocks Bubblewrap, the tool that creates every AppSBX sandbox.
+AppSBX can add an AppArmor profile that allows it.
+
+  What it changes:  adds {path} and loads it
+  What it exposes:  every program can then create sandboxes through Bubblewrap,
+                    not only AppSBX. This loosens a protection that makes some
+                    kernel bugs harder to exploit.
+  To undo it:       sudo apparmor_parser -R {path} && sudo rm {path}
+
+Without it, no sandbox can start. Allow Bubblewrap? [y/N] """
 HELPER_DESTINATION = Path("/usr/libexec/appsbx-net-helper")
 HELPER_NETWORK_DESTINATION = Path("/usr/libexec/network.py")
 MIN_PYTHON = (3, 10)
@@ -54,25 +79,25 @@ class Check:
 
 PACKAGE_MAP: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {
-        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1", "libxcb-cursor0", "gnome-keyring", "dbus", "zenity", "libsecret-1-0", "python3-gi", "gir1.2-secret-1"),
+        "core": ("procps", "coreutils", "python3", "python3-venv", "python3-pip", "bubblewrap", "iproute2", "nftables", "util-linux", "policykit-1", "libxcb-cursor0", "gnome-keyring", "dbus", "zenity", "libsecret-1-0", "python3-gi", "gir1.2-secret-1", "gcc", "libc6-dev", "squashfs-tools", "xdg-utils"),
         "network": ("iptables", "network-manager"),
         "display": ("xvfb", "x11vnc", "tigervnc-viewer", "x11-xkb-utils"),
         "gpu": ("mesa-utils", "libgl1-mesa-dri", "libegl1", "libdrm2"),
     },
     "dnf": {
-        "core": ("procps-ng", "coreutils", "python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject"),
+        "core": ("procps-ng", "coreutils", "python3", "bubblewrap", "iproute", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject", "gcc", "glibc-devel", "squashfs-tools", "xdg-utils"),
         "network": ("iptables-nft", "NetworkManager"),
         "display": ("xorg-x11-server-Xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "libdrm"),
     },
     "pacman": {
-        "core": ("procps-ng", "coreutils", "python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python-gobject"),
+        "core": ("procps-ng", "coreutils", "python", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python-gobject", "gcc", "squashfs-tools", "xdg-utils"),
         "network": ("iptables-nft", "networkmanager"),
         "display": ("xorg-server-xvfb", "x11vnc", "tigervnc"),
         "gpu": ("mesa", "libglvnd", "libdrm"),
     },
     "zypper": {
-        "core": ("procps", "coreutils", "python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject", "typelib-1_0-Secret-1"),
+        "core": ("procps", "coreutils", "python311", "bubblewrap", "iproute2", "nftables", "util-linux", "polkit", "gnome-keyring", "dbus", "zenity", "libsecret", "python3-gobject", "typelib-1_0-Secret-1", "gcc", "glibc-devel", "squashfs", "xdg-utils"),
         "network": ("iptables", "NetworkManager"),
         "display": ("xorg-x11-server", "x11vnc", "tigervnc"),
         "gpu": ("Mesa-dri", "Mesa-libGL1", "libdrm2"),
@@ -134,6 +159,130 @@ def validate_payload(root: Path) -> Check:
     return Check("bundled-app", "ok", f"x86-64 payload present; sha256={_sha256(executable)}")
 
 
+def check_namespaces() -> Check:
+    """Start the same kind of namespaces that every sandbox needs."""
+    name = "bubblewrap"
+    try:
+        result = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--unshare-user", "--unshare-net", "--cap-drop", "ALL", "true"],
+            capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Check(name, "error", f"Bubblewrap cannot run: {exc}")
+    if result.returncode == 0:
+        return Check(name, "ok", "a test sandbox started")
+    detail = f"Bubblewrap cannot create a sandbox: {result.stderr.strip()[:200]}"
+    if _apparmor_restricts_namespaces():
+        detail += (". AppArmor restricts user namespaces on this system. Run ./install.sh --update --yes in a "
+                   "terminal and allow Bubblewrap, or see README.md, Ubuntu 24.04 and later")
+    return Check(name, "error", detail)
+
+
+def _apparmor_restricts_namespaces() -> bool:
+    try:
+        return APPARMOR_RESTRICTION.read_text(encoding="ascii").strip() == "1"
+    except OSError:
+        return False
+
+
+def _bubblewrap_profile_exists() -> bool:
+    """Look for any installed profile that already covers Bubblewrap."""
+    try:
+        return any("/usr/bin/bwrap" in item.read_text(encoding="utf-8", errors="replace")
+                   for item in APPARMOR_DIRECTORY.iterdir() if item.is_file())
+    except OSError:
+        return False
+
+
+def _bubblewrap_is_blocked() -> bool:
+    if not _apparmor_restricts_namespaces() or shutil.which("bwrap") != "/usr/bin/bwrap":
+        return False
+    if check_namespaces().status == "error":
+        return True
+    # A terminal inside an exempt application, such as some editors, passes the
+    # exemption on. The test then succeeds although a normal launch would fail.
+    try:
+        label = Path("/proc/self/attr/current").read_text(encoding="ascii").strip("\0\n ")
+    except OSError:
+        return False
+    return label != "unconfined" and not _bubblewrap_profile_exists()
+
+
+def _allow_bubblewrap(accepted: bool) -> bool:
+    """Ask for this one change. General consent such as --yes does not cover it."""
+    if accepted:
+        return True
+    path = APPARMOR_DIRECTORY / "bwrap"
+    if not sys.stdin.isatty():
+        print("appsbx: AppArmor blocks Bubblewrap, so sandboxes cannot start. Run the installer in a terminal, "
+              "or review README.md and add --allow-bubblewrap", file=sys.stderr)
+        return False
+    print(BWRAP_QUESTION.format(path=path), end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() in {"y", "yes"}:
+        return True
+    print("appsbx: Bubblewrap stays blocked. Run the installer again to change this.", file=sys.stderr)
+    return False
+
+
+def setup_bubblewrap(*, accepted: bool = False, dry_run: bool = False) -> list[list[str]]:
+    """Offer to allow Bubblewrap where AppArmor blocks it."""
+    if not _bubblewrap_is_blocked():
+        return []
+    path = APPARMOR_DIRECTORY / "bwrap"
+    try:
+        existing = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        existing = None
+    if existing not in (None, BWRAP_PROFILE):
+        print(f"appsbx: {path} exists but does not allow Bubblewrap; it was not changed. "
+              "See README.md, Ubuntu 24.04 and later", file=sys.stderr)
+        return []
+    if not dry_run and not _allow_bubblewrap(accepted):
+        return []
+    load = ["sudo", "apparmor_parser", "-r", str(path)]
+    with tempfile.NamedTemporaryFile("w", prefix="appsbx-bwrap-", encoding="utf-8") as profile:
+        profile.write(BWRAP_PROFILE)
+        profile.flush()
+        commands = [["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", profile.name, str(path)], load]
+        if not dry_run:
+            subprocess.run(commands[0], check=True)
+            try:
+                subprocess.run(load, check=True)
+            except subprocess.CalledProcessError:
+                if existing is None:
+                    subprocess.run(["sudo", "rm", "-f", str(path)], check=False)
+                raise
+    if not dry_run and check_namespaces().status == "error":
+        print("appsbx: the profile is loaded, but Bubblewrap still cannot create a sandbox. "
+              "Run ./install.sh check for details", file=sys.stderr)
+    return commands
+
+
+def check_syscall_guard() -> Check:
+    """Build the guard and use it from a child process, as launches do."""
+    name = "syscall-guard"
+    try:
+        with tempfile.TemporaryDirectory(prefix="appsbx-check-") as directory:
+            library = build_guard(Path(directory))
+            result = subprocess.run(
+                ["/bin/sh", "-c", "uname -r; exit $?"], capture_output=True, text=True, timeout=10,
+                env={"PATH": "/usr/bin:/bin", "LD_PRELOAD": str(library), "APPSBX_UNAME_NODENAME": "check",
+                     "APPSBX_UNAME_RELEASE": "appsbx-check", "APPSBX_SYSINFO_TOTALRAM": "1073741824",
+                     "APPSBX_CPU_COUNT": "1"})
+    except (SyscallGuardError, OSError, subprocess.SubprocessError) as exc:
+        return Check(name, "error", str(exc))
+    if result.returncode != 0 or result.stdout.strip() != "appsbx-check":
+        return Check(name, "error", f"the guard does not work in child processes: {result.stderr.strip()[:200]}")
+    return Check(name, "ok", "built and verified in a child process")
+
+
+def check_browser() -> Check:
+    try:
+        browser, note = select_browser()
+    except BrowserError as exc:
+        return Check("browser", "error", str(exc))
+    return Check("browser", "warning" if note else "ok", note or f"links open in {browser.name} ({browser.executable})")
+
+
 def diagnostics(root: Path = PROJECT_ROOT) -> tuple[Host, list[Check]]:
     host = detect_host()
     checks: list[Check] = [
@@ -143,7 +292,14 @@ def diagnostics(root: Path = PROJECT_ROOT) -> tuple[Host, list[Check]]:
               f"requires Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+; found {host.python}"),
         Check("package-manager", "ok" if host.package_manager else "warning",
               host.package_manager or "no supported package manager detected"),
-        validate_payload(root),
+        # The payload is normally downloaded into managed storage instead.
+        validate_payload(root) if (root / APP_RELATIVE).exists() else
+        Check("bundled-app", "ok", "not bundled; the installer downloads the official launcher"),
+        check_namespaces(),
+        check_syscall_guard(),
+        Check("appimage-extraction", "ok" if shutil.which("unsquashfs") else "error",
+              "unsquashfs found" if shutil.which("unsquashfs") else "unsquashfs is missing; install squashfs-tools"),
+        check_browser(),
     ]
     try:
         ctypes.CDLL("libxcb-cursor.so.0")
@@ -155,7 +311,7 @@ def diagnostics(root: Path = PROJECT_ROOT) -> tuple[Host, list[Check]]:
     else:
         checks.append(Check("qt-xcb-cursor", "ok", "libxcb-cursor.so.0 loaded"))
     for item in capability_dicts():
-        if item["name"] in {"bwrap", "ip", "nft", "nsenter", "setpriv", "Xvfb", "x11vnc", "vncviewer", "google-chrome"}:
+        if item["name"] in {"bwrap", "ip", "nft", "nsenter", "setpriv", "Xvfb", "x11vnc", "vncviewer"}:
             checks.append(Check(f"tool:{item['name']}", "ok" if item["available"] else "warning", str(item["detail"])))
     render_nodes = sorted(Path("/dev/dri").glob("renderD*"))
     checks.append(Check("gpu-render-node", "ok" if render_nodes else "warning",
@@ -191,8 +347,57 @@ def default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "appsbx"
 
 
-def default_state_dir() -> Path:
+def home_state_dir() -> Path:
     return Path.home() / ".local" / "state" / "appsbx"
+
+
+def _is_state_dir(path: Path) -> bool:
+    try:
+        return path.stat().st_uid == os.getuid() and (path / STATE_MARKER).is_file()
+    except OSError:
+        return False
+
+
+def _remembered_state_dir() -> Path | None:
+    """Return the data folder that the installed launcher uses."""
+    try:
+        text = launcher_paths()[0].read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    prefix = "export APPSBX_STATE_ROOT="
+    value = next((line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)), "")
+    path = Path(value)
+    return path if LAUNCHER_MARKER in text and path.is_absolute() and _is_state_dir(path) else None
+
+
+def default_state_dir() -> Path:
+    """Keep the data folder already in use, or choose one outside the home.
+
+    A sandbox can read the host paths of its mounts, so a folder in the home
+    directory would show the username.
+    """
+    shared = SYSTEM_STATE_ROOT / "data"
+    try:
+        if shared.stat().st_uid != os.getuid():
+            shared = SYSTEM_STATE_ROOT / f"data-{os.getuid()}"
+    except FileNotFoundError:
+        pass
+    return _remembered_state_dir() or next(
+        (path for path in (shared, home_state_dir()) if _is_state_dir(path)), shared)
+
+
+def prepare_state_dir(path: Path, *, dry_run: bool = False) -> list[list[str]]:
+    """Create a data folder below the root-owned system location."""
+    if path.parent != SYSTEM_STATE_ROOT or path.is_dir():
+        return []
+    commands = [
+        ["sudo", "install", "-d", "-o", "root", "-g", "root", "-m", "0755", str(SYSTEM_STATE_ROOT)],
+        ["sudo", "install", "-d", "-o", str(os.getuid()), "-g", str(os.getgid()), "-m", "0700", str(path)],
+    ]
+    if not dry_run:
+        for command in commands:
+            subprocess.run(command, check=True)
+    return commands
 
 
 def _copy_ignore(_directory: str, names: list[str]) -> set[str]:
@@ -328,8 +533,15 @@ def uninstall(root: Path, state_dir: Path, *, remove_state: bool, dry_run: bool)
     if not dry_run:
         for target in targets:
             if target.exists():
-                if target.is_dir():
+                if target.is_dir() and os.access(target.parent, os.W_OK):
                     shutil.rmtree(target)
+                elif target.is_dir():
+                    # Only an administrator can remove the empty folder itself.
+                    for item in list(target.iterdir()):
+                        if item.is_dir() and not item.is_symlink():
+                            shutil.rmtree(item)
+                        else:
+                            item.unlink()
                 else:
                     target.unlink()
     return targets
@@ -343,21 +555,29 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("--minimal", action="store_true")
     install = sub.add_parser("install")
     install.add_argument("--prefix", type=Path, default=default_data_dir() / "app")
-    install.add_argument("--state-dir", type=Path, default=default_state_dir())
+    install.add_argument("--state-dir", type=Path, help="data folder (default: the one in use, else {})".format(SYSTEM_STATE_ROOT / "data"))
     install.add_argument("--update", action="store_true")
     install.add_argument("--skip-system-packages", action="store_true")
     install.add_argument("--skip-network-helper", action="store_true")
     install.add_argument("--dry-run", action="store_true")
     install.add_argument("--yes", action="store_true", help="allow requested package-manager and helper commands")
+    install.add_argument("--allow-bubblewrap", action="store_true",
+                         help="allow Bubblewrap in AppArmor without asking; see README.md for what this exposes")
     install.add_argument("--launcher", type=Path, help="official Zaap AppDir or AppImage to stage into managed storage")
     install.add_argument("--no-launcher-prompt", action="store_true", help="do not offer an interactive launcher selection")
     install.add_argument("--skip-launcher-download", action="store_true", help="defer official launcher download to the GUI")
     remove = sub.add_parser("uninstall")
     remove.add_argument("--prefix", type=Path, default=default_data_dir() / "app")
-    remove.add_argument("--state-dir", type=Path, default=default_state_dir())
+    remove.add_argument("--state-dir", type=Path, help="data folder (default: the one in use, else {})".format(SYSTEM_STATE_ROOT / "data"))
     remove.add_argument("--purge-state", action="store_true")
     remove.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.action in {"install", "uninstall"} and args.state_dir is None:
+        args.state_dir = default_state_dir()
+        if (args.action == "install" and args.skip_network_helper and not args.state_dir.is_dir()
+                and args.state_dir.parent == SYSTEM_STATE_ROOT):
+            # Without administrator rights only the home directory is available.
+            args.state_dir = home_state_dir()
     if args.action == "check":
         host, checks = diagnostics()
         print(json.dumps({"host": asdict(host), "checks": [asdict(item) for item in checks]}, indent=2, sort_keys=True))
@@ -380,6 +600,9 @@ def main(argv: list[str] | None = None) -> int:
     launcher = args.launcher
     if not args.skip_system_packages and packages and not args.dry_run:
         subprocess.run(package_command(host.package_manager, packages), check=True)
+    bubblewrap_commands = [] if args.skip_system_packages else setup_bubblewrap(
+        accepted=args.allow_bubblewrap, dry_run=args.dry_run)
+    state_commands = prepare_state_dir(args.state_dir, dry_run=args.dry_run)
     if not args.dry_run:
         # A distributable may intentionally omit Ankama's proprietary payload.
         # The GUI can stage the user's official copy after installation.
@@ -397,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
     helper = []
     if not args.skip_network_helper:
         helper = install_helper(args.prefix, dry_run=args.dry_run)
-    print(json.dumps({"installed": str(args.prefix), "state": str(args.state_dir), "venv_commands": commands, "launchers": [str(item) for item in launchers], "configured_launcher": str(staged_launcher) if staged_launcher else None, "helper_commands": helper, "dry_run": args.dry_run}, indent=2, sort_keys=True))
+    print(json.dumps({"installed": str(args.prefix), "state": str(args.state_dir), "venv_commands": commands, "launchers": [str(item) for item in launchers], "configured_launcher": str(staged_launcher) if staged_launcher else None, "helper_commands": [*bubblewrap_commands, *state_commands, *helper], "dry_run": args.dry_run}, indent=2, sort_keys=True))
     return 0
 
 

@@ -19,7 +19,7 @@ from .profile import Profile, ProfileError
 
 
 # This marker lives beside (rather than inside) the directory mounted at
-# /home/appsbx.  The sandboxed application can freely change its own home,
+# /home/tmp.  The sandboxed application can freely change its own home,
 # but it cannot change the controller-owned state-directory marker used to
 # authorize the one writable bind in real-network mode.
 PROFILE_HOME_MARKER = ".appsbx-private-home"
@@ -282,8 +282,8 @@ def _render_files(identity: Identity, profile: Profile) -> dict[str, str]:
         "hostname": identity.hostname + "\n",
         "hosts": f"127.0.0.1 localhost {identity.hostname}\n::1 localhost {identity.hostname}\n",
         "os-release": 'NAME="Linux"\nID=linux\nPRETTY_NAME="Linux"\n',
-        "passwd": f"root:x:0:0:root:/root:/bin/sh\nuser:x:{identity.runtime_uid}:{identity.runtime_gid}:Linux user:/home/appsbx:/bin/sh\n",
-        "group": f"root:x:0:\nuser:x:{identity.runtime_gid}:\n",
+        "passwd": f"root:x:0:0:root:/root:/bin/sh\ntmp:x:{identity.runtime_uid}:{identity.runtime_gid}:Linux user:/home/tmp:/bin/sh\n",
+        "group": f"root:x:0:\ntmp:x:{identity.runtime_gid}:\n",
         "nsswitch.conf": "passwd: files\ngroup: files\nhosts: files dns\n",
         "resolv.conf": "# configured by the selected network backend\n",
         "proc-cpuinfo": "".join(cpu_lines),
