@@ -1,0 +1,9 @@
+{"profiles": 1, "connections": 8, "rps": 8356.02364551935, "median_us": 873.0, "p95_us": 1386.9, "rss_delta": 516, "pss_delta": -1319}
+{"profiles": 1, "connections": 16, "rps": 8644.179178141094, "median_us": 1828.4, "p95_us": 2383.9, "rss_delta": 796, "pss_delta": -1030}
+{"profiles": 4, "connections": 16, "rps": 3074.9196538241777, "median_us": 2067.9, "p95_us": 18505.7, "rss_delta": 5184, "pss_delta": 2246}
+{"profiles": 1, "connections": 8, "rps": 9091.133569589794, "median_us": 822.95, "p95_us": 1200.7, "rss_delta": 748, "pss_delta": -1079}
+{"profiles": 1, "connections": 16, "rps": 8926.870829785224, "median_us": 1721.0, "p95_us": 2264.6, "rss_delta": 796, "pss_delta": -1030}
+{"profiles": 4, "connections": 16, "rps": 3593.938255469051, "median_us": 1780.5, "p95_us": 16829.2, "rss_delta": 3152, "pss_delta": 215}
+{"profiles": 1, "connections": 8, "rps": 9424.467546538459, "median_us": 785.1500000000001, "p95_us": 1166.8, "rss_delta": 748, "pss_delta": -1078}
+{"profiles": 1, "connections": 16, "rps": 9637.822886095595, "median_us": 1558.75, "p95_us": 2186.3, "rss_delta": 792, "pss_delta": -1039}
+{"profiles": 4, "connections": 16, "rps": 3029.7396089083595, "median_us": 2013.6, "p95_us": 18953.2, "rss_delta": 5184, "pss_delta": 2245}
