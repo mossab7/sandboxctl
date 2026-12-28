@@ -13,3 +13,4 @@ test-logs/
 sandbox-strace.*
 native-analysis-output/
 apps/zaap.AppDir/
+dist/
