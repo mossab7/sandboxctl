@@ -116,6 +116,39 @@ class InstallTests(unittest.TestCase):
             install.install_user_copy(source, destination, base / "state", allow_missing_payload=True)
             self.assertTrue((destination / install.INSTALL_MARKER).is_file())
 
+    def test_failed_upgrade_keeps_application_and_unmanaged_sibling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            app, state, src = base / "app", base / "state", base / "src"
+            src.mkdir()
+            (src / "version").write_text("old")
+            install.install_user_copy(src, app, state, allow_missing_payload=True)
+            (src / "version").write_text("new")
+            sibling = base / "app.new"
+            sibling.mkdir()
+            (sibling / "keep").touch()
+            with self.assertRaises(ValueError):
+                install.install_user_copy(src, app, state, replace=True)
+            self.assertEqual((app / "version").read_text(), "old")
+            self.assertTrue((sibling / "keep").exists())
+            with (mock.patch.object(install, "PROJECT_ROOT", src),
+                  mock.patch.object(install, "create_venv", side_effect=OSError("no wheels")),
+                  self.assertRaisesRegex(OSError, "no wheels")):
+                install.main(["install", "--update", "--prefix", str(app), "--state-dir", str(state),
+                              "--skip-system-packages", "--skip-network-helper", "--skip-launcher-download"])
+            self.assertEqual((app / "version").read_text(), "old")
+
+    def test_launcher_quotes_custom_paths_and_remembers_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            state = base / "state with $spaces"
+            state.mkdir()
+            (state / install.STATE_MARKER).touch()
+            with mock.patch.object(install, "launcher_paths", return_value=(base / "run", base / "entry")):
+                install.write_launchers(base / "test app", state)
+                self.assertEqual(install._remembered_state_dir(), state)
+                subprocess.run(["bash", "-n", str(base / "run")], check=True)
+
     def test_uninstall_refuses_unmanaged_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "unmanaged"):

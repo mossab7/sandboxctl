@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import stat
 import subprocess
@@ -366,7 +367,11 @@ def _remembered_state_dir() -> Path | None:
         return None
     prefix = "export APPSBX_STATE_ROOT="
     value = next((line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)), "")
-    path = Path(value)
+    try:
+        # Older wrappers wrote an unquoted absolute path.
+        path = Path(value if value.startswith("/") else shlex.split(value)[0])
+    except (ValueError, IndexError):
+        return None
     return path if LAUNCHER_MARKER in text and path.is_absolute() and _is_state_dir(path) else None
 
 
@@ -405,44 +410,60 @@ def _copy_ignore(_directory: str, names: list[str]) -> set[str]:
     return {name for name in names if name in ignored or name.endswith((".pyc", ".log", ".txt")) and name.startswith(("gui-", "hardware", "software"))}
 
 
+def managed_install(path: Path) -> bool:
+    marker = path / INSTALL_MARKER
+    return (not path.is_symlink() and not marker.is_symlink() and marker.is_file()
+            and marker.read_text(encoding="ascii") == "appsbx installed application\n")
+
+
 def install_user_copy(source: Path, destination: Path, state_dir: Path, *, replace: bool = False,
                       allow_missing_payload: bool = False) -> None:
+    if destination.is_symlink() or state_dir.is_symlink():
+        raise ValueError("installation and state directories must not be symlinks")
+    if state_dir.resolve().is_relative_to(destination.resolve()):
+        raise ValueError("keep persistent state outside the installation directory")
+    if destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError("choose an installation directory outside the checkout")
+    backup = destination.with_name(destination.name + ".previous")
     if destination.exists():
         if not replace:
             raise ValueError(f"installation already exists: {destination}; use --update")
-        marker = destination / INSTALL_MARKER
-        if marker.read_text(encoding="ascii") != "appsbx installed application\n":
+        if not managed_install(destination):
             raise ValueError("refusing to replace a directory not installed by appsbx")
-        backup = destination.with_name(destination.name + ".previous")
-        if backup.exists():
-            backup_marker = backup / INSTALL_MARKER
-            if backup_marker.is_file() and backup_marker.read_text(encoding="ascii") == "appsbx installed application\n":
-                shutil.rmtree(backup)
-            else:
-                raise ValueError(f"refusing to remove unexpected previous installation: {backup}")
-        destination.replace(backup)
-    staging = destination.with_name(destination.name + ".new")
-    if staging.exists():
-        shutil.rmtree(staging)
-    shutil.copytree(source, staging, symlinks=True, ignore=_copy_ignore)
-    payload = validate_payload(staging)
-    if payload.status != "ok" and not allow_missing_payload:
-        shutil.rmtree(staging)
-        raise ValueError(payload.detail)
-    source_executable = source / APP_RELATIVE / "zaap"
-    staged_executable = staging / APP_RELATIVE / "zaap"
-    if payload.status == "ok" and _sha256(source_executable) != _sha256(staged_executable):
-        shutil.rmtree(staging)
-        raise ValueError("copied Zaap payload integrity check failed")
-    (staging / INSTALL_MARKER).write_text("appsbx installed application\n", encoding="ascii")
-    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    staging.replace(destination)
+        if backup.is_symlink() or (backup.exists() and not managed_install(backup)):
+            raise ValueError(f"refusing to remove unexpected previous installation: {backup}")
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(state_dir, 0o700)
     marker = state_dir / STATE_MARKER
+    if marker.is_symlink():
+        raise ValueError("refusing a linked state marker")
     if not marker.exists():
         marker.write_text("appsbx persistent state\n", encoding="ascii")
         marker.chmod(0o600)
+
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Never delete a pre-existing sibling such as app.new. Validate the
+    # complete copy before moving a working installation out of the way.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        staging = Path(folder) / "app"
+        shutil.copytree(source, staging, symlinks=True, ignore=_copy_ignore)
+        payload = validate_payload(staging)
+        if payload.status != "ok" and not allow_missing_payload:
+            raise ValueError(payload.detail)
+        if payload.status == "ok" and _sha256(source / APP_RELATIVE / "zaap") != _sha256(staging / APP_RELATIVE / "zaap"):
+            raise ValueError("copied Zaap payload integrity check failed")
+        (staging / INSTALL_MARKER).write_text("appsbx installed application\n", encoding="ascii")
+        updating = destination.exists()
+        if updating:
+            if backup.exists():
+                shutil.rmtree(backup)
+            destination.replace(backup)
+        try:
+            staging.replace(destination)
+        except OSError:
+            if updating:
+                backup.replace(destination)
+            raise
 
 
 def create_venv(root: Path, *, dry_run: bool = False) -> list[list[str]]:
@@ -476,11 +497,16 @@ def launcher_paths(*, local_bin: Path | None = None, data_home: Path | None = No
 def write_launchers(root: Path, state_dir: Path, *, dry_run: bool = False,
                     local_bin: Path | None = None, data_home: Path | None = None) -> list[Path]:
     launcher, desktop = launcher_paths(local_bin=local_bin, data_home=data_home)
-    body = f"#!/usr/bin/env bash\n{LAUNCHER_MARKER}set -euo pipefail\nexport APPSBX_STATE_ROOT={state_dir!s}\nexport PYTHONPATH={root!s}${{PYTHONPATH:+:$PYTHONPATH}}\nexec {root / '.venv/bin/python'!s} -m appsbx.gui \"$@\"\n"
+    body = (f"#!/usr/bin/env bash\n{LAUNCHER_MARKER}set -euo pipefail\n"
+            f"export APPSBX_STATE_ROOT={shlex.quote(str(state_dir))}\n"
+            f"exec {shlex.quote(str(root / '.venv/bin/python'))} -I "
+            f"{shlex.quote(str(root / 'appsbx-gui'))} \"$@\"\n")
     entry = LAUNCHER_MARKER + "[Desktop Entry]\nType=Application\nName=appsbx Zaap Instances\nComment=Manage isolated Zaap instances\nExec=" + str(launcher) + "\nTryExec=" + str(launcher) + "\nTerminal=false\nCategories=Game;Utility;\n"
     if not dry_run:
         launcher.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         desktop.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if launcher.is_symlink() or desktop.is_symlink():
+            raise ValueError("refusing to write a linked launcher")
         launcher.write_text(body, encoding="utf-8")
         launcher.chmod(0o700)
         desktop.write_text(entry, encoding="utf-8")
@@ -508,13 +534,17 @@ def install_helper(root: Path, *, dry_run: bool = False) -> list[list[str]]:
 
 def uninstall(root: Path, state_dir: Path, *, remove_state: bool, dry_run: bool) -> list[Path]:
     expected = [(root, INSTALL_MARKER, "appsbx installed application\n")]
+    backup = root.with_name(root.name + ".previous")
+    if managed_install(backup):
+        expected.append((backup, INSTALL_MARKER, "appsbx installed application\n"))
     if remove_state:
         expected.append((state_dir, STATE_MARKER, "appsbx persistent state\n"))
     targets: list[Path] = []
     for target, marker_name, expected_content in expected:
         marker = target / marker_name
         try:
-            valid = marker.is_file() and marker.read_text(encoding="ascii") == expected_content
+            valid = (not target.is_symlink() and not marker.is_symlink() and marker.is_file()
+                     and marker.read_text(encoding="ascii") == expected_content)
         except OSError:
             valid = False
         if not valid:
@@ -603,12 +633,20 @@ def main(argv: list[str] | None = None) -> int:
     bubblewrap_commands = [] if args.skip_system_packages else setup_bubblewrap(
         accepted=args.allow_bubblewrap, dry_run=args.dry_run)
     state_commands = prepare_state_dir(args.state_dir, dry_run=args.dry_run)
+    updating = args.prefix.exists() and not args.dry_run
     if not args.dry_run:
         # A distributable may intentionally omit Ankama's proprietary payload.
         # The GUI can stage the user's official copy after installation.
         install_user_copy(PROJECT_ROOT, args.prefix, args.state_dir, replace=args.update,
                           allow_missing_payload=True)
-    commands = create_venv(args.prefix, dry_run=args.dry_run)
+    try:
+        commands = create_venv(args.prefix, dry_run=args.dry_run)
+    except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):
+        if not args.dry_run and managed_install(args.prefix):
+            shutil.rmtree(args.prefix)
+            if updating:
+                args.prefix.with_name(args.prefix.name + ".previous").replace(args.prefix)
+        raise
     launchers = write_launchers(args.prefix, args.state_dir, dry_run=args.dry_run)
     staged_launcher = None
     if not args.dry_run:
