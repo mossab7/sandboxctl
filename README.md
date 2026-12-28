@@ -1,5 +1,7 @@
 # AppSBX
 
+**0.2.0rc1 · Local release candidate.** [Validation and limitations](docs/RELEASE-CANDIDATE.md) · [Changelog](CHANGELOG.md)
+
 [How AppSBX works and remaining gaps](docs/APPSBX-REPORT.md) · [Desktop tour and screenshots](docs/desktop/README.md)
 
 AppSBX downloads the official Ankama Launcher, then launches it in separate Linux sandbox
