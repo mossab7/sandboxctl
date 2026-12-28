@@ -8,6 +8,11 @@ identity, and explicitly selected network path. The launcher and downloaded
 game payload are managed separately so downloaded Dofus files do not have to
 be duplicated for every realm.
 
+Use **Sandbox actions → Host Services** to add sleeping test processes or
+share selected read-only service statistics with a sandbox. Both are disabled
+by default. See [configuration and guest API](docs/HOST-SERVICES.md) and
+[hardening and benchmark results](docs/HOST-SERVICES-HARDENING.md).
+
 ## Install
 
 Requirements: Linux x86-64, Python 3.10 or later, and one of `apt`, `dnf`,
