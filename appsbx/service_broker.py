@@ -205,7 +205,7 @@ class Broker:
                     if op != b"register" or not self.register(pid):
                         return
                     if not self.allowed:
-                        # Registration is the only operation in viewer/placeholder-only mode.
+                        # Registration is the only operation in placeholder-only mode.
                         self.server.close()
                     writer.write(b"ok\n")
                     await writer.drain()

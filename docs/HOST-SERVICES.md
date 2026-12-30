@@ -6,7 +6,14 @@ processes are grouped separately. Search spans all pages. Each page shows up to
 150 results. Use **Selected only** to review existing grants. A service can have several identities. A
 grant for one identity does not automatically grant the others.
 
-1. Check a row to add a placeholder. Edit its task name if needed. Linux
+1. Check a row to add a placeholder. A heading's checkbox adds every match in
+   that section as a placeholder and keeps existing grants. Clear it to remove
+   them. The group buttons (Network, Operating system, Sound and devices,
+   Desktop, D-Bus) open a menu that sets every running service in the group to
+   **Disabled**, **Placeholder** or **Metadata broker**, replacing its previous
+   access but keeping task names and chosen fields. Broker entries added this
+   way share only state until you choose more. A group that would exceed the
+   limit of 128 broker entries is left unchanged. Edit a selected row's task name if needed. Linux
    allows 15 bytes plus a terminating NUL. The editor uses a restricted ASCII
    alphabet and suggests a shortened name. Two tasks can have the same name.
 2. For live data choose **Metadata broker** on the selected row. Only state
@@ -17,8 +24,8 @@ grant for one identity does not automatically grant the others.
    sandbox to end its existing access immediately.
 4. Open **Process viewer** to see live guest PIDs, placeholders and approved
    host records. The optional simulation checkbox adds the existing example
-   inventory at virtual time 1,000 ms. It creates no processes. To view native
-   tasks without selecting any host services, enable live viewing and relaunch.
+   inventory at virtual time 1,000 ms. It creates no processes. Native tasks of
+   any running sandbox appear without a setting, a grant or a relaunch.
 
 **All applications in a sandbox share the same permissions.** Service names
 can include user-defined information. Even a counter can reveal activity or
@@ -28,17 +35,17 @@ process is started, restarted or signalled by the feature.
 ## Runtime and providers
 
 The controller stores the allowlist in `host-services.json` in the profile
-identity directory, outside the writable guest home. The viewer-only flag is
-`host-services-viewer.json`. New profiles and clones have no grants. An absent
-policy and no viewer flag keep the normal launch path. The installer copies the
+identity directory, outside the writable guest home. New profiles and
+clones have no grants. An absent or empty policy keeps the normal launch path. The installer copies the
 new modules and C source with the rest of AppSBX. An opted-in launch needs
 a C compiler on first use and an executable temporary filesystem. Subsequent
 launches reuse a private helper cached by source digest under the profile.
 The controller copies it into a fresh launch directory. Each enabled profile
-also has an unprivileged worker, including in viewer-only mode.
+also has an unprivileged worker.
 
 `appsbx.processes.query(*providers)` concatenates provider rows without merging
-identities by name. The GUI reads a host-only launch record and walks the
+identities by name. The GUI reads a host-only launch record, or
+finds the running controller by its identity directory, and walks the
 registered PID namespace init's descendants. PID and start ticks distinguish
 a registered placeholder from a later task. This is a best-effort snapshot.
 Tasks can exit during a scan and restricted procfs permissions can omit rows.
@@ -81,7 +88,7 @@ the staged executable, controller ancestry, guest init identity, peer UID,
 bootstrap capability and expected child count. The launch key and task input
 are retired. Metadata clients get a fresh 256-bit capability and an owner-only
 socket. Each connection must also belong to the registered namespace tree.
-Viewer-only and placeholder-only sessions close the listener after registration.
+Placeholder-only sessions close the listener after registration.
 Normal shutdown, guest init exit and controller pipe EOF trigger cleanup.
 A pidfd watches init on supported kernels. The controller and worker both own
 cleanup paths in case either dies. A simultaneous hard kill or power loss can

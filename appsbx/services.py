@@ -10,16 +10,51 @@ import subprocess
 FIELDS = ("name", "state", "cpu_ms", "rss_kib", "threads")
 POLICY = "host-services.json"
 LIVE = "host-services-live.json"
-VIEWER = "host-services-viewer.json"
 LIMIT = 1000
+BROKER_LIMIT = 128
 TASK = re.compile(r"[A-Za-z0-9_.@+-]{1,15}")
 HZ = os.sysconf("SC_CLK_TCK")
 PAGE = os.sysconf("SC_PAGE_SIZE") // 1024
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
+# One-click groups of units. A unit joins the first group that matches it.
+GROUPS = {
+    "Network": r"NetworkManager|ModemManager|wpa_supplicant|iwd|avahi-|connman|dhc|dnsmasq|ssh|openvpn|"
+               r"wg-quick|tailscale|firewalld|chrony|ntp|networkd-dispatcher|rpcbind|nfs|smbd|nmbd|"
+               r"systemd-(networkd|resolved|timesyncd)",
+    "Operating system": r"systemd-|accounts-daemon|polkit|cron|rsyslog|udisks2|upower|snapd|fwupd|"
+                        r"power-profiles-daemon|thermald|rtkit-daemon|unattended-upgrades|packagekit|"
+                        r"irqbalance|acpid|auditd|switcheroo-control|getty@",
+    "Sound and devices": r"pipewire|wireplumber|pulseaudio|filter-chain|alsa|bluetooth|cups|colord|"
+                         r"iio-sensor-proxy|bolt|fprintd|pcscd|saned",
+    "Desktop": r"gdm|sddm|lightdm|gnome-|org\.gnome\.|org\.kde\.|plasma-|gvfs-|xdg-|at-spi-|dconf|"
+               r"evolution-|tracker-|gcr-|org\.freedesktop\.IBus",
+    "D-Bus": r"dbus\.service$|dbus-broker\.service$",
+}
+
+
+def group_members(rows):
+    """Sort running units and every D-Bus name into the one-click groups."""
+    groups = {title: [] for title in GROUPS}
+    for key, row in rows.items():
+        kind = key.partition(":")[0]
+        if kind in ("bus", "session"):
+            groups["D-Bus"].append(key)
+        elif kind in ("system", "user") and row.get("pid"):
+            for title, pattern in GROUPS.items():
+                if re.match(pattern, row["name"]):
+                    groups[title].append(key)
+                    break
+    return groups
+
+
 def task_name(name):
-    return re.sub(r"[^A-Za-z0-9_.@+-]", "_", name.removesuffix(".service"))[:15] or "service"
+    name = name.removesuffix(".service")
+    if re.fullmatch(r"[a-z]{2,4}(\.[\w@-]+){2,}", name):
+        # org.freedesktop.login1 and its siblings differ only at the end.
+        name = name.rpartition(".")[2]
+    return re.sub(r"[^A-Za-z0-9_.@+-]", "_", name)[:15] or "service"
 
 
 def validate(policy):
@@ -42,8 +77,8 @@ def validate(policy):
                 raise ValueError("Repeated metadata field")
             if not fields:
                 raise ValueError("Select at least one metadata field")
-    if brokers > 128:
-        raise ValueError("Select at most 128 metadata sources")
+    if brokers > BROKER_LIMIT:
+        raise ValueError(f"Select at most {BROKER_LIMIT} metadata sources")
     return policy
 
 

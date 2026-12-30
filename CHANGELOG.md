@@ -1,5 +1,15 @@
 # AppSBX changelog
 
+## Unreleased
+
+- **Process viewer** shows any running sandbox at once. The live viewing
+  checkbox, which needed a save and a relaunch, is gone.
+- **Host Services** has group buttons for network, operating system, sound and
+  devices, desktop and D-Bus services. Each sets its whole group to Disabled,
+  Placeholder or Metadata broker. Headings select a whole section.
+- Suggested task names keep the last part of names like
+  `org.freedesktop.login1`, which previously all became `org.freedesktop`.
+
 ## 0.2.0rc1 · 28 December 2026
 
 Local release candidate based on 7292a97. Scope is frozen for integration testing.

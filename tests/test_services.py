@@ -189,6 +189,96 @@ class Services(unittest.TestCase):
         self.assertNotIn("bus::1.0", rows)
         self.assertEqual(rows["system:test.service"]["description"], "Test unit")
 
+    def test_live_without_host_services(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(live(root), [])
+            code = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[3:]))"
+            args = ["python3", "-c", code, "--identity-dir", directory, *BASE, "/usr/bin/cat"]
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+                try:
+                    proc.stdin.write(b"ready\n")
+                    proc.stdin.flush()
+                    self.assertEqual(proc.stdout.readline(), b"ready\n")
+                    rows = live(root)
+                    self.assertEqual({r["source"] for r in rows}, {"native"})
+                    self.assertEqual({r["name"] for r in rows}, {"bwrap", "cat"})
+                    self.assertEqual(min(r["pid"] for r in rows), 1)
+                    self.assertEqual(live(root / "other"), [])
+                finally:
+                    proc.stdin.close()
+            self.assertEqual(live(root), [])
+
+    def test_groups(self):
+        def unit(name, pid=1):
+            return dict(name=name, pid=pid)
+        rows = {"system:NetworkManager.service": unit("NetworkManager.service"),
+                "system:systemd-resolved.service": unit("systemd-resolved.service"),
+                "system:systemd-logind.service": unit("systemd-logind.service"),
+                "system:systemd-sysctl.service": unit("systemd-sysctl.service", 0),
+                "system:dbus.service": unit("dbus.service"),
+                "bus:org.freedesktop.login1": unit("org.freedesktop.login1"),
+                "system:example.service": unit("example.service"),
+                "proc:x:1:1": unit("NetworkManager")}
+        groups = svc.group_members(rows)
+        self.assertEqual(groups["Network"], ["system:NetworkManager.service", "system:systemd-resolved.service"])
+        self.assertEqual(groups["Operating system"], ["system:systemd-logind.service"])
+        self.assertEqual(groups["D-Bus"], ["system:dbus.service", "bus:org.freedesktop.login1"])
+        self.assertEqual(svc.task_name("org.freedesktop.login1"), "login1")
+        self.assertEqual(svc.task_name("snapd.apparmor.service"), "snapd.apparmor")
+
+    def test_group_selection(self):
+        try:
+            from appsbx.service_dialog import ServicesDialog, CHECK, OFF, PARTIAL
+            from PySide6.QtWidgets import QApplication
+        except ModuleNotFoundError:
+            self.skipTest("Requires Qt")
+        app = QApplication.instance() or QApplication([])
+        keys = ["system:avahi-daemon.service", "system:cron.service", "system:ssh.service"]
+        rows = {key: dict(name=key[7:], pid=1, state="running") for key in keys}
+        with tempfile.TemporaryDirectory() as directory, mock.patch("appsbx.service_dialog.discover", return_value={}):
+            dialog = ServicesDialog(Path(directory), "Groups")
+            dialog.timer.stop()
+            dialog.policy = {keys[2]: dict(RULE, name="ssh.service")}
+            dialog.populate(rows)
+            def heading():
+                return dialog.tree.topLevelItem(0)
+            self.assertEqual(heading().checkState(0), PARTIAL)
+            network = dialog.groups["Network"]
+            disabled, placeholder, broker = network.menu().actions()
+            self.assertEqual(broker.text(), "Metadata broker · 1 of 2")
+            broker.trigger()
+            self.assertEqual(set(dialog.policy), {keys[0], keys[2]})
+            self.assertEqual({rule["mode"] for rule in dialog.policy.values()}, {"broker"})
+            self.assertEqual(dialog.policy[keys[2]]["fields"], RULE["fields"])
+            self.assertEqual([a.isChecked() for a in (disabled, placeholder, broker)], [False, False, True])
+            self.assertTrue(network.text().startswith("✓"))
+            svc.validate(dialog.policy)
+            placeholder.trigger()
+            self.assertEqual({rule["mode"] for rule in dialog.policy.values()}, {"placeholder"})
+            self.assertEqual(dialog.policy[keys[2]]["fields"], RULE["fields"])
+            before = dict(dialog.policy)
+            with mock.patch("appsbx.service_dialog.BROKER_LIMIT", 1):
+                broker.trigger()
+            self.assertEqual(dialog.policy, before)
+            self.assertIn("not changed", dialog.notice.text())
+            self.assertTrue(placeholder.isChecked())
+            self.assertFalse(broker.isChecked())
+            heading().setCheckState(0, CHECK)
+            app.processEvents()
+            self.assertEqual(set(dialog.policy), set(keys))
+            self.assertEqual(heading().checkState(0), CHECK)
+            disabled.trigger()
+            self.assertEqual(set(dialog.policy), {keys[1]})
+            self.assertFalse(network.text().startswith("✓"))
+            dialog.search.setText("cron")
+            heading().setCheckState(0, OFF)
+            app.processEvents()
+            self.assertEqual(dialog.policy, {})
+            dialog.save()
+            dialog.deleteLater()
+            app.processEvents()
+
     def test_placeholder_only_and_termination(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

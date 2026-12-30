@@ -614,9 +614,9 @@ def staged_cpu_mount(plan: LaunchPlan):
 def execute(plan: LaunchPlan, vnc_service=None) -> int:
     with staged_cpu_mount(plan) as staged:
         if staged.service_root is not None:
-            from .services import VIEWER, load_policy
+            from .services import load_policy
             policy = load_policy(staged.service_root)
-            if policy or (staged.service_root / VIEWER).is_file():
+            if policy:
                 from .service_broker import launch
                 with launch(staged.service_root, policy, staged.argv) as argv:
                     return _execute(replace(staged, argv=argv), vnc_service)
